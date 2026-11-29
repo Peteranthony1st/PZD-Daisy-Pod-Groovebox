@@ -12,6 +12,8 @@
 //   hold enc|b1|b2 <ms>  hold a control, then let go
 //   tap b1|b2          tap a button
 //   knob 1|2 <0..1>    set a knob (moved there in small steps, as a hand would)
+//   cc <ch> <num> <val>  a MIDI CC from a controller (channel 1-16)
+//   lock               give A1 a loop of silence, which locks the tempo
 //   shot <name>        save the screen as <out_dir>/<name>.pbm
 //
 // The SD card is the folder in $PZD_HOST_SD (no card without it).
@@ -285,6 +287,11 @@ int main(int argc, char** argv)
             char v[64] = {};
             sscanf(line, "%*s %*s %*s %63s", v);
             ui.PushMidiCc((uint8_t)(atoi(a) - 1), (uint8_t)atoi(b), (uint8_t)atoi(v));
+            Step();
+        }
+        else if(c == "lock")
+        {
+            layers[0].RestoreRecordedLength(tempo.GetLoopLengthSamples());
             Step();
         }
         else if(c == "shot")

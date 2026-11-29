@@ -18,17 +18,18 @@ hold enc 1200
 turn 4
 tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
   <div>
-  <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In from a DAW, another groovebox or a drum machine. The footer shows which, beside B2's square. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
+  <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In from a DAW, another groovebox or a drum machine. The footer shows which beside B2's square, and the top right of the page names it. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
   <p>On Ext, while no audio track holds a recording, the tempo is the sender's, steady to within a few hundredths of a BPM, and K1 leaves it alone. <strong>Start</strong> goes to bar 1 with everything playing, <strong>Stop</strong> holds everything where it is, and <strong>Continue</strong> carries on from there, MIDI track chains and all. <strong>Song Position</strong> moves within the loop.</p>
   </div>
 </div>
 <p>A very small speed trim keeps the loop on the sender's beat: while audio is recorded, at most 0.4%, a few cents, which you won't hear. If the tracks were recorded at a different tempo from the sender's, the Groovebox keeps its own tempo and lines up with the sender at each Start. The top right of the page shows what's happening:</p>
 <table>
   <tr><th>Shows</th><th>Means</th></tr>
-  <tr><td>EXT</td><td>Following the clock</td></tr>
+  <tr><td>INT CLOCK</td><td>Its own tempo; incoming clock is ignored</td></tr>
+  <tr><td>EXT CLOCK</td><td>Following the clock</td></tr>
   <tr><td>EXT STOP</td><td>The sender stopped; everything waits where it is</td></tr>
-  <tr><td>EXT LOCKED</td><td>Following Start, Stop and the beat, with the recorded tempo</td></tr>
   <tr><td>NO CLOCK</td><td>Nothing's sending clock</td></tr>
+  <tr><td>LOCKED (under it)</td><td>Audio is recorded: on Ext, following Start, Stop and the beat with the recorded tempo</td></tr>
 </table>
 
 <h2>A controller's knobs</h2>

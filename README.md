@@ -447,9 +447,10 @@ ignores incoming clock and keeps its own tempo.
   beat: at most 0.4% while audio is recorded, a few cents, too little to
   hear. If the recorded tempo differs from the sender's, the Groovebox
   keeps its own tempo and lines up with the sender at Start.
-- The Tempo page shows **EXT** while clock arrives, **EXT STOP** after a
-  Stop, **EXT LOCKED** while audio is recorded, and **NO CLOCK** while
-  nothing is sending.
+- The Tempo page shows the Clock beside the BPM: **INT CLOCK**, or on Ext
+  **EXT CLOCK** while clock arrives, **EXT STOP** after a Stop, and
+  **NO CLOCK** while nothing is sending. **LOCKED** under it means audio
+  is recorded.
 
 **MIDI CC** — a controller's knobs turn the Groovebox's own settings,
 picking up the value as the Pod's knobs do. A CC reaches the engines the

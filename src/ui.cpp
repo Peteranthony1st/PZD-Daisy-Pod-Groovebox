@@ -8278,20 +8278,19 @@ void Ui::DrawGlobalScreen()
         disp_->WriteString(bpm_txt, Font_11x18, true);
         TomThumbDrawText(disp_, 30 + 11 * (int)strlen(bpm_txt) + 3, 29, "BPM", true);
 
-        // Right of the BPM: the "save as default" result, else a locked
-        // hint (Bars/BPM can't change while layers hold audio).
-        // External: EXT while clocks arrive (STOP while a MIDI Stop holds
-        // it), NO CLOCK while they don't.
-        const char* ext_note = !g_clock_receiving ? "NO CLOCK"
-                               : g_ext_stopped     ? "EXT STOP"
-                               : tempo_->IsLocked() ? "EXT LOCKED"
-                                                    : "EXT";
-        const char* note = tempo_status_[0] != '\0' ? tempo_status_
-                           : clock_external_         ? ext_note
-                           : tempo_->IsLocked()      ? "LOCKED"
-                                                     : "";
-        if(note[0] != '\0')
-            TomThumbDrawText(disp_, disp_->Width() - 1 - TomThumbInkWidth(note), 17, note, true);
+        // Right of the BPM: the "save as default" result, else the Clock
+        // (EXT CLOCK while clocks arrive, EXT STOP while a MIDI Stop holds
+        // it, NO CLOCK while they don't); under it a locked hint (Bars/BPM
+        // can't change while layers hold audio).
+        const char* clock_note = !clock_external_   ? "INT CLOCK"
+                                 : !g_clock_receiving ? "NO CLOCK"
+                                 : g_ext_stopped      ? "EXT STOP"
+                                                      : "EXT CLOCK";
+        const char* note = tempo_status_[0] != '\0' ? tempo_status_ : clock_note;
+        TomThumbDrawText(disp_, disp_->Width() - 1 - TomThumbInkWidth(note), 17, note, true);
+        if(tempo_->IsLocked())
+            TomThumbDrawText(disp_, disp_->Width() - 1 - TomThumbInkWidth("LOCKED"), 24, "LOCKED",
+                             true);
 
         for(int i = 0; i < TempoClock::kBeatsPerBar; i++)
             disp_->DrawRect(30 + i * 24, 33, 30 + i * 24 + 20, 37, true, i == beat);
@@ -11061,8 +11060,8 @@ void Ui::DrawMidiScreen()
     DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Engine",
                      midi_status_, "", "Channel");
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
-                     pedal_reversed_ ? "Sus-Pedal:Rev" : "Sus-Pedal:Norm", "", "",
-                     "Hold=Default");
+                     pedal_reversed_ ? "Sus-Pedal:Rev" : "Sus-Pedal:Norm", "", "Learn",
+                     "Hold=Def");
 }
 
 void Ui::DrawSpeedScreen()
