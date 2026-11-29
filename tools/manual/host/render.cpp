@@ -42,6 +42,8 @@ uint32_t System::now_ms = 0;
 volatile bool     g_audio_suspended = false;
 volatile bool     g_seq_hold        = false;
 volatile uint32_t g_loop_starts     = 0;
+volatile bool     g_clock_receiving = false;
+volatile bool     g_ext_stopped     = false;
 float g_grains_level = 0.f, g_dexed_level = 0.f, g_bypass_level = 0.f, g_master_level = 0.f;
 float g_grains_clip_hold = 0.f, g_dexed_clip_hold = 0.f, g_bypass_clip_hold = 0.f,
       g_master_clip_hold = 0.f;
@@ -276,6 +278,14 @@ int main(int argc, char** argv)
                 hw.knob[k] = from + (to - from) * (float)i / 20.f;
                 Step();
             }
+        }
+        else if(c == "cc")
+        {
+            // A MIDI CC from a controller: cc <channel 1-16> <number> <value>
+            char v[64] = {};
+            sscanf(line, "%*s %*s %*s %63s", v);
+            ui.PushMidiCc((uint8_t)(atoi(a) - 1), (uint8_t)atoi(b), (uint8_t)atoi(v));
+            Step();
         }
         else if(c == "shot")
         {

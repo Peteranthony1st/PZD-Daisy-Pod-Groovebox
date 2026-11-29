@@ -1059,6 +1059,16 @@ bool SavePedalReversed(bool reversed);
 bool SaveScreenSaver(uint32_t minutes);
 bool LoadScreenSaver(uint32_t* out_minutes);
 bool LoadPedalReversed(bool* out_reversed);
+// Global:Tempo's Clock (true = External, follow MIDI clock), CLOCK.DAT,
+// for the same reason as LOOPER.DAT. Saved on change.
+bool SaveClockExternal(bool external);
+bool LoadClockExternal(bool* out_external);
+// Global:MIDI's Learn -- the controller mappings, MIDIMAP.DAT, kept
+// apart from Performances (they belong to the controller, not the song).
+// Stored as the UI's own records; `entry_size` guards against a file from
+// firmware whose records differ (it then loads as none). Saved on change.
+bool SaveCcMaps(const void* maps, uint32_t count, uint32_t entry_size);
+bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count);
 
 // Global:MIDI's Hold=Default -- every engine's power-on MIDI channel
 // (-1 = Omni, 0..15), in Global:MIDI's column order, in its own

@@ -6351,3 +6351,161 @@ its cursor; turning moves it straight there; Global:MIDI's new row keeps
 its own channel; the grid's cursor stays put after a B2 edit; Song keeps
 an inserted step picked.
 
+
+## MIDI clock: following a sender
+
+`Global:Tempo`'s B2 tap switches the Clock between Internal and External
+(`Ui::clock_external_`, `CLOCK.DAT`, saved on change like `PEDAL.DAT`).
+Internal ignores incoming clock entirely.
+
+### Receiving (`src/midi_clock.h`, `MidiClockIn`)
+
+The MIDI loop in `ControlTimerCallback()` (1 kHz) stamps each clock
+with `System::GetTick()` as it's read, so to within 1 ms. The tempo is
+the time across the last bar of clocks (a 97-entry ring of stamps), not
+clock to clock: a 1 ms error on a 20 ms interval is several percent, on
+a two-second bar a few hundredths of a BPM. A gap over 0.3 s starts the
+tempo over. Start and Continue take effect on the clock after them, as
+the MIDI spec has it; Stop at once; Song Position sets where the next
+Continue picks up (in 16ths, 6 clocks each). The audio callback can
+interrupt the writer, so the writer fills the other of two copies of
+its state and switches over; a read always sees one whole copy.
+
+### Following (`ClockFollow`, `FollowMidiClock()` in main.cpp)
+
+Once per audio block:
+
+- **Tempo** — the sender's, while `tempo_free` (no layer holds audio,
+  records or counts in, since a layer's length is fixed when it starts
+  recording); then `SetBars(GetBars())`, as a slower tempo fits fewer
+  bars (`MaxBarsForBpm()`).
+- **Transport** — Start: every layer and the tempo's phase to the
+  sender's position (bar 1), and `g_seq_restarts`, which stops the
+  sequencer for one control tick so it starts over from bar 1. Stop:
+  `g_ext_stopped`, which gates the tempo clock, the layers and the
+  sequencer exactly as `Global:Looper` off does, but without
+  `ResetPhase()`, so nothing moves. Continue: `g_seq_resumes` →
+  `MidiSequencer::RequestResume()`, so its next start keeps the loop
+  count and chain positions rather than starting them over.
+- **Phase** — the sender's position in beats (its last clock's index,
+  plus the time since over its interval) against `TempoClock::
+  GetLoopBeats()`, both within the loop. The error, smoothed for the
+  clocks' 1 ms jitter, becomes a trim on the block's speed (the same
+  multiplier vari-speed uses, so the layers, the click and the
+  sequencer all move together; recording already allows for it). With
+  audio held it's at most 0.4% (gain 0.5 per beat, about a second to
+  settle), a few cents; while following, with no audio to bend, up to
+  5% (gain 2), enough to stay on a tempo ramp. It only trims when the
+  tempos agree within 0.3% and vari-speed is at 1x: a recorded tempo
+  different from the sender's keeps its own time from where Start put
+  it. More than a quarter beat out (lost clocks) jumps straight there.
+- A jump moves every layer by the same distance, as a scrub does, and
+  the tempo's phase with `SetPhaseToPosition()`.
+
+### The parser
+
+libDaisy's `MidiParser` (the project's fork) decided a message's data
+length, the Channel Mode reading of CC 120–127 and the velocity-0 Note
+Off from running status, the last channel message, not the message in
+hand. A Song Position after a CC with its LSB over 119 became Channel
+Mode (and corrupted running status for the CCs after it), after a
+Program Change it lost a byte, after a Note On with MSB 0 it became a
+Note Off. It now sizes a System Common message by its own type and a
+channel message by running status.
+
+### Testing
+
+A Mac simulation (the real `TempoClock` against a sender whose clocks
+arrive on a 1 ms tick, with drift): following 128 BPM from 100, and a
+locked 120 against a sender at ±50–80 ppm, hold within 1 ms of the
+sender over 10 minutes (the 0.5 ms average is the 1 ms read). A
+120→140 ramp over 10 s stays within 4 ms. Stop/Continue, Song Position
+while stopped, and Start again while running all land in place; a
+recorded 120 against a sender at 124 keeps its own time. The sequencer
+on its own: a two-pattern chain stopped mid-pattern resumes on the same
+step; a restart goes back to its first. The parser, old against new, on
+a stream with Song Position after a CC, a Note On and a Program Change,
+and clocks inside a Note On.
+
+## MIDI CC: the standard map and Learn
+
+A controller's knob turns a Groovebox knob: a mapping is a page and a
+knob (K1 or K2), and a CC runs that page's own knob code. Everything a
+page's knob does -- its ranges and curves, its pickup or direct
+reading, its `*` -- comes with it, with no second list of parameters to
+keep in step with 165 knob contexts.
+
+### Running a page's knob from anywhere (`src/ui_midicc.cpp`)
+
+`ApplyKnobs()` reads the pots and handles a context change, then calls
+`ApplyPageKnobs(k1, k2, ctx)`, the page code that used to be its body.
+`NavRef` holds everything that decides which page code runs and what it
+acts on: the screen, the page, the home slot and layer, the B1/B2
+toggles that point the knobs (Env AD/SR, FX reverb/delay, Mix
+Level/Gain…), the sub-selections a K1 makes for K2 (Sends channel, LFO
+Depth destination, drawbar, Arp Setup row), and which engine of a shared
+set of pages (DXD-A/B, Ensemble/Organ, SMPVO/SMPDR -- only the
+pointers: `SelectDexedEngine()` and the others also swap what's loaded
+and point preset folders, which a knob turn mustn't touch).
+
+`ApplyExternalKnob()` saves the current `NavRef`, sets the mapping's,
+calls `SyncPickupTargets()` for that page's value now, decides whether
+the CC applies, runs `ApplyPageKnobs()` with `ext_knob_` set, and puts
+the `NavRef` back. While `ext_knob_` is set, `PickUpK1()`/`PickUpK2()`
+answer for the CC (true for its knob when it applies, false for the
+other) and `MovedK1()`/`MovedK2()` answer false, so only that knob's
+value code runs. Every raw use of k1/k2 in the page code sits behind one
+of those four. Afterwards the Pod's own knob on that page is
+disengaged, to catch the new value as after any other change.
+
+- **Absolute** CCs pick up with `KnobPickUp()`, each mapping with its
+  own state (`ExtKnob`), and pick up again if the setting was moved some
+  other way since.
+- **Relative** CCs (two's complement, 1 up / 127 down, or offset from
+  64) step 1/128 from the setting's value, carried between messages so
+  small steps add up on a setting with few values.
+
+CCs arrive in the control interrupt; every CC except 1, 64, 120 and 123
+(which main.cpp handles itself) goes on a 64-entry single-producer queue
+(`PushMidiCc()`), drained at the top of `Ui::Update()` before the screen
+saver, so a controller works with the screen asleep.
+
+### The standard map
+
+`StdNav()`: CC 7/10/91/93 on the engine's mixer channel (Global:Synths,
+K1/K2 of Vol/Pan or Rev/Dly); 74/71 the engine's Filter page; 73/75/72
+its envelope's A, D (AD) and R (SR) -- the Supersaw's amp envelope;
+76/77 its LFO page's rate and LFO Depth's pitch depth (Dexed: the
+voice's LFO SPEED and PM DEPTH). Dexed's envelopes are per operator and
+Grains, the Organ and the samplers have no LFO, so those rows map
+nothing there. A CC reaches the engines the keys would play: each on
+that channel (or Omni), or the selected MIDI track's engine. A learned
+CC on that channel replaces the standard one.
+
+### Learn
+
+A B2 tap on Global:MIDI arms it. In `ApplyKnobs()`, after the page code,
+the first knob that moved and called `PickUpK1()`/`PickUpK2()` (a
+setting, not a cursor) is the target: its `NavRef` and knob are taken,
+and its name is the screen's area (SSW, DXA, L1, Glb…) and the label
+`DrawControlRow()` last drew for that knob. The next controller knob is
+bound after four messages, or after 0.4 s of fewer: values repeating
+mean steps (a controller sends a position only when it changes), near
+0/127 two's complement, near 64 offset. Rebinding a channel and CC
+replaces its mapping. Up to 32, in `MIDIMAP.DAT` (a header with the
+record size, so records from different firmware load as none), apart
+from Performances. While Learn is on, Global:MIDI lists them (K2 picks,
+B1 clears), and an overlay on the title row of every page says what it's
+waiting for, then what it mapped.
+
+### Testing
+
+The host renderer's `cc <channel> <number> <value>` script command. CC
+74 caught and drove the Supersaw's cutoff on its Filter page. Sitting on
+Global:Filter, CCs 74, 7 and 76 left the master filter alone while
+setting the Supersaw's cutoff, DXD-A's mixer level and DXD-A's LFO
+SPEED, and the Pod's K1 there still caught and moved the master filter.
+Learn: Global:Filter's cutoff learned to CC 70 drove it, and was still
+there after a restart from the card; a knob sending 1s learned to
+Global:Delay's K2 was taken as relative, 20 steps up moved it 16%, 10
+down 8%; B1 cleared a mapping.

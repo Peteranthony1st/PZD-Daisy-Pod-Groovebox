@@ -7591,6 +7591,147 @@ bool LoadPedalReversed(bool* out_reversed)
     return ok;
 }
 
+namespace
+{
+constexpr const char* kClockFilename = "CLOCK.DAT";
+struct ClockFile
+{
+    char     magic[4]; // "CLCK"
+    uint32_t version;
+    uint32_t external;
+};
+} // namespace
+
+bool SaveClockExternal(bool external)
+{
+    if(!card_ready)
+        return false;
+    ClearError();
+    static FIL file; // see the DTCMRAM/DMA comment on Save() above
+    FRESULT    fr = f_open(&file, kClockFilename, FA_CREATE_ALWAYS | FA_WRITE);
+    if(fr != FR_OK)
+    {
+        SetError("open", fr);
+        return false;
+    }
+    static ClockFile data;
+    data = ClockFile{};
+    memcpy(data.magic, "CLCK", 4);
+    data.version  = 1;
+    data.external = external ? 1u : 0u;
+    UINT bw;
+    fr      = f_write(&file, &data, sizeof(data), &bw);
+    bool ok = fr == FR_OK && bw == sizeof(data);
+    if(!ok)
+        SetError("data", fr);
+    FRESULT close_res = f_close(&file);
+    if(close_res != FR_OK)
+        SetError("close", close_res);
+    return ok && close_res == FR_OK;
+}
+
+bool LoadClockExternal(bool* out_external)
+{
+    if(!card_ready || !out_external)
+        return false;
+    static FIL file; // see the DTCMRAM/DMA comment on Save() above
+    if(f_open(&file, kClockFilename, FA_READ) != FR_OK)
+        return false; // never saved -- not an error
+    static ClockFile data;
+    data = ClockFile{};
+    UINT    br;
+    FRESULT fr = f_read(&file, &data, sizeof(data), &br);
+    bool    ok = fr == FR_OK && br == sizeof(data) && memcmp(data.magic, "CLCK", 4) == 0
+              && data.version == 1;
+    f_close(&file);
+    if(ok)
+        *out_external = data.external != 0;
+    return ok;
+}
+
+namespace
+{
+constexpr const char* kCcMapFilename = "MIDIMAP.DAT";
+struct CcMapHeader
+{
+    char     magic[4]; // "CCMP"
+    uint32_t version;
+    uint32_t count;
+    uint32_t entry_size;
+};
+} // namespace
+
+bool SaveCcMaps(const void* maps, uint32_t count, uint32_t entry_size)
+{
+    if(!card_ready)
+        return false;
+    ClearError();
+    static FIL file; // see the DTCMRAM/DMA comment on Save() above
+    FRESULT    fr = f_open(&file, kCcMapFilename, FA_CREATE_ALWAYS | FA_WRITE);
+    if(fr != FR_OK)
+    {
+        SetError("open", fr);
+        return false;
+    }
+    static CcMapHeader h;
+    h = CcMapHeader{};
+    memcpy(h.magic, "CCMP", 4);
+    h.version    = 1;
+    h.count      = count;
+    h.entry_size = entry_size;
+    UINT bw;
+    fr      = f_write(&file, &h, sizeof(h), &bw);
+    bool ok = fr == FR_OK && bw == sizeof(h);
+    if(ok && count > 0)
+    {
+        // Through a static buffer, a record at a time, for the same DMA
+        // reason as the header.
+        static uint8_t rec[256];
+        for(uint32_t i = 0; ok && i < count && entry_size <= sizeof(rec); i++)
+        {
+            memcpy(rec, (const uint8_t*)maps + i * entry_size, entry_size);
+            fr = f_write(&file, rec, entry_size, &bw);
+            ok = fr == FR_OK && bw == entry_size;
+        }
+        ok = ok && entry_size <= sizeof(rec);
+    }
+    if(!ok)
+        SetError("data", fr);
+    FRESULT close_res = f_close(&file);
+    if(close_res != FR_OK)
+        SetError("close", close_res);
+    return ok && close_res == FR_OK;
+}
+
+bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count)
+{
+    if(!card_ready || !maps || !out_count)
+        return false;
+    static FIL file; // see the DTCMRAM/DMA comment on Save() above
+    if(f_open(&file, kCcMapFilename, FA_READ) != FR_OK)
+        return false; // never saved -- not an error
+    static CcMapHeader h;
+    h = CcMapHeader{};
+    UINT    br;
+    FRESULT fr = f_read(&file, &h, sizeof(h), &br);
+    bool    ok = fr == FR_OK && br == sizeof(h) && memcmp(h.magic, "CCMP", 4) == 0
+              && h.version == 1 && h.entry_size == entry_size && h.count <= max;
+    static uint8_t rec[256];
+    ok = ok && entry_size <= sizeof(rec);
+    uint32_t n = 0;
+    for(; ok && n < h.count; n++)
+    {
+        fr = f_read(&file, rec, entry_size, &br);
+        ok = fr == FR_OK && br == entry_size;
+        if(ok)
+            memcpy((uint8_t*)maps + n * entry_size, rec, entry_size);
+    }
+    f_close(&file);
+    if(ok)
+        *out_count = n;
+    return ok;
+}
+
 bool SavePrefs(TempoClock&  tempo,
               float        master_volume01,
               bool         bypass,

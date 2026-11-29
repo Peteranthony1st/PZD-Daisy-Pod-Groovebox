@@ -326,8 +326,9 @@ Latch is always off after a load.
   I2C1 pins: `SCL`→`D11`, `SDA`→`D12`, plus `3V3`/`GND`. Default address
   `0x3C` — if it stays dark, try the commented-out `0x3D` line in
   `main.cpp`.
-- **MIDI IN** (optional) — the Pod's built-in jack: plays every engine
-  and records into the MIDI tracks.
+- **MIDI IN** (optional) — the Pod's built-in jack: plays every engine,
+  records into the MIDI tracks, follows MIDI clock, and lets a
+  controller's knobs turn the Groovebox's settings.
 - **Micro SD card**, FAT32. A hand-wired socket with no card-detect pin
   — power off before swapping cards. See `sdcard-template.zip`
   (attached to each release) for a ready-made folder set to
@@ -375,7 +376,9 @@ transport modes. Delay settings are saved in performances and startup
 defaults. `Global:Tempo` shows the BPM large, beside a metronome whose arm
 swings on each beat while the click is on (ON/OFF underneath), with a pad
 per beat and a pad per bar of the loop (the current one filled, bars you
-could still add dotted). It shows LOCKED while layers hold audio.
+could still add dotted). It shows LOCKED while layers hold audio. A tap
+of B2 there switches the **Clock** between Internal and External (MIDI
+clock, below).
 
 **Save/load** — Performances (`Global:Perf`: all 4 audio tracks plus
 every looper/global setting, the MIDI tracks with all their patterns
@@ -425,6 +428,64 @@ The setting is saved to the card straight away (`PEDAL.DAT`). A **SUS**
 box in the page title shows the pedal live — filled while it's down.
 Sustained notes still count towards an engine's Voices, and a
 triple-click (or CC 123) clears them too.
+
+**MIDI clock** — with `Global:Tempo`'s Clock on **Ext** (a B2 tap, shown
+beside B2's square; saved to the card straight away, `CLOCK.DAT`), the
+Groovebox follows whatever sends MIDI clock into MIDI IN: a DAW, another
+groovebox or a drum machine. On **Int**, the setting a new card starts with, it
+ignores incoming clock and keeps its own tempo.
+
+- **Tempo** — while no audio track holds a recording, the tempo is the
+  sender's, measured over a bar of clocks so it holds steady (K1 doesn't
+  set it while clock arrives). A slower tempo fits fewer bars, as when
+  set by hand.
+- **Start** goes to bar 1 with everything playing, **Stop** holds
+  everything where it is, and **Continue** carries on from there (MIDI
+  track chains keep their place). **Song Position** moves within the
+  loop.
+- **In step** — a very small speed trim keeps the loop on the sender's
+  beat: at most 0.4% while audio is recorded, a few cents, too little to
+  hear. If the recorded tempo differs from the sender's, the Groovebox
+  keeps its own tempo and lines up with the sender at Start.
+- The Tempo page shows **EXT** while clock arrives, **EXT STOP** after a
+  Stop, **EXT LOCKED** while audio is recorded, and **NO CLOCK** while
+  nothing is sending.
+
+**MIDI CC** — a controller's knobs turn the Groovebox's own settings,
+picking up the value as the Pod's knobs do. A CC reaches the engines the
+keys would play: each engine on the controller's channel (or Omni), or
+the engine of the selected MIDI track. With no setup, the standard
+numbers work as a synth panel:
+
+| CC | Grains | DXD-A / DXD-B | Ensemble | Organ | Supersaw | SMPVO / SMPDR |
+|---|---|---|---|---|---|---|
+| 74 Cutoff | Filter cutoff | Filter cutoff | Filter cutoff | Filter cutoff | Filter cutoff | Filter cutoff |
+| 71 Resonance | Resonance | Resonance | Resonance | Resonance | Resonance | Resonance |
+| 73 Attack | ADSR attack | — | Env attack | Env attack | Amp env attack | Env attack |
+| 75 Decay | ADSR decay | — | Env decay | Env decay | Amp env decay | Env decay |
+| 72 Release | ADSR release | — | Env release | Env release | Amp env release | Env release |
+| 76 LFO rate | — | LFO SPEED | LFO rate | — | LFO rate | — |
+| 77 LFO depth | — | LFO PM depth | LFO pitch depth | — | LFO pitch depth | — |
+
+CC 7, 10, 91 and 93 set every engine's Level, Pan, Reverb send and Delay
+send (its channel on the mixer). An engine without a setting ignores
+that CC. Many controllers send CC 70–77 from their eight knobs, the MIDI
+standard's Sound Controllers, so seven of the eight work straight away;
+CC 70 is left free.
+
+**MIDI Learn** puts any setting on any controller knob. Tap B2 on
+`Global:MIDI` (the top line reads **LEARN: TURN A SETTING'S KNOB**), go
+to any page and turn the K1 or K2 that sets it, then turn the knob on
+the controller (**TURN A CONTROLLER KNOB**); it confirms, e.g.
+`CC70 > SSW Cutoff`. From then on that knob turns that setting from any
+page, and in place of the CC's standard meaning on that channel. A knob
+that sends steps rather than positions (a relative encoder) is
+recognised as it's learned and moves the setting from where it is.
+Learn takes knobs that set a value; a knob that moves a cursor or a list
+acts only on its own page. While Learn is on, `Global:MIDI` lists the
+mappings (up to 32): K2 picks one, B1 clears it, and tapping B2 again
+ends Learn. Mappings are saved to the card (`MIDIMAP.DAT`), kept whatever
+Performance is loaded.
 
 **Snapshots** (`Global:Snap`) save every synth engine at once: each
 engine's sound and settings, Mix, MIDI channel and mod wheel target,
@@ -804,7 +865,7 @@ capture in progress.
 | Global: Synths | Master Vol | Bypass Vol | Toggle the CPU profile view | — (push encoder to enter the Mixer for the eight engines, Bypass, Master) |
 | Global: Sends | Pick a channel | Its Reverb or Delay send | Knob 2 → Reverb | Knob 2 → Delay |
 | Global: Duck | — | — | Toggle the sidechain on/off | — (push encoder to enter its pages) |
-| Global: Tempo | BPM (50–240) | Bars (1–16, lower-capped at slower BPM) | Toggle metronome | Hold 800ms = Save as startup default |
+| Global: Tempo | BPM (50–240; the sender's while following MIDI clock) | Bars (1–16, lower-capped at slower BPM) | Toggle metronome | Tap = Clock Int/Ext (saved immediately), Hold 800ms = Save as startup default |
 | Global: Speed | Vari-speed | — | Cycle Normal/Scrub/Freeze | Reset to 1.0x |
 | Global: Filter | Cutoff | Resonance | Cycle filter mode | — |
 | Global: Reverb | Size (= Decay) | — | — | — |
@@ -819,7 +880,8 @@ capture in progress.
 | Global: SD Mgmt | Scroll (category grid, folder lists) | Scroll (file list) | Back, Hold = Duplicate | Open, Hold 1500ms = Delete (file list) |
 | Global: Export | Audio Loop / Audio+MIDI Loop / Song | Loops (Audio+MIDI Loop, 1–8) | Tap = Export, native 48kHz ("Studio"); while running = stop | Tap = Export, 44.1kHz for MicroDexed ("CD"); while running = stop |
 | Global: Display | Screen saver time (Off, 1–30 min) | — | Sleep now | Save the time as power-up default |
-| Global: MIDI | Pick an engine (Grains, DXD-A, DXD-B, Ensemble, Organ, Supersaw, SMPVO, SMPDR) | That engine's MIDI channel (Omni, 1-16) | Sus-Pedal: Norm/Rev toggle (saved immediately) | Hold 800ms = Save every channel as power-on default |
+| Global: MIDI | Pick an engine (Grains, DXD-A, DXD-B, Ensemble, Organ, Supersaw, SMPVO, SMPDR) | That engine's MIDI channel (Omni, 1-16) | Sus-Pedal: Norm/Rev toggle (saved immediately) | Tap = MIDI Learn on, Hold 800ms = Save every channel as power-on default |
+| Global: MIDI (Learn) | — | Pick a mapping | Clear it | Tap = Learn off |
 | Global: Arp | Pick an engine | — | Its arp on/off | Generator/Phrase (push encoder to edit its arp) |
 | Global: DXD-A | — | — | Toggle DXD-A on/off (off by default) | — (push encoder to enter Screen::Dexed, editing DXD-A) |
 | Global: DXD-B | — | — | Toggle DXD-B on/off (off by default) | — (push encoder to enter Screen::Dexed, editing DXD-B) |

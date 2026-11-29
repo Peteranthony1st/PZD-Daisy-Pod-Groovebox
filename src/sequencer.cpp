@@ -812,7 +812,9 @@ void MidiSequencer::Tick(uint32_t loop_tick, uint32_t loop_ticks, bool running,
     // Loop wraps (for tracks longer than the loop) and backward jumps
     // (scrubbing): a small step back is a jump, not a wrap.
     bool jumped = false, wrapped = false;
-    if(!was_running_)
+    if(!was_running_ && resume_)
+        resume_ = false; // a Continue: everything carries on from here
+    else if(!was_running_)
     {
         // The looper's (re)started from bar 1: so does everything -- a
         // chain too, which keeps its own time and would otherwise carry on

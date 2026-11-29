@@ -6,10 +6,62 @@
 hold enc 1200
 turn 19</pre></figure>
   <div>
-  <p>Every engine's MIDI channel in one place, one column each: GR, DXA, DXB, ENS, ORG, SSW, SMV and SMD, each with its on/off dot and channel. K1 picks an engine and K2 sets its channel, Omni or 1–16: the same setting as the engine's own MIDI page. Hold B2 to save every channel as its power-on default.</p>
+  <p>Every engine's MIDI channel in one place, one column each: GR, DXA, DXB, ENS, ORG, SSW, SMV and SMD, each with its on/off dot and channel. K1 picks an engine and K2 sets its channel, Omni or 1–16: the same setting as the engine's own MIDI page. Hold B2 to save every channel as its power-on default; tap B2 for MIDI Learn (below).</p>
   <p>While DXD-B is locked to DXD-A it shows <code>=A</code>; giving it a different channel here unlocks it.</p>
   </div>
 </div>
+
+<h2>MIDI clock</h2>
+<div class="side">
+  <figure><pre class="shot" id="g-tempo-ext">wait 2000
+hold enc 1200
+turn 4
+tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
+  <div>
+  <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In from a DAW, another groovebox or a drum machine. The footer shows which, beside B2's square. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
+  <p>On Ext, while no audio track holds a recording, the tempo is the sender's, steady to within a few hundredths of a BPM, and K1 leaves it alone. <strong>Start</strong> goes to bar 1 with everything playing, <strong>Stop</strong> holds everything where it is, and <strong>Continue</strong> carries on from there, MIDI track chains and all. <strong>Song Position</strong> moves within the loop.</p>
+  </div>
+</div>
+<p>A very small speed trim keeps the loop on the sender's beat: while audio is recorded, at most 0.4%, a few cents, which you won't hear. If the tracks were recorded at a different tempo from the sender's, the Groovebox keeps its own tempo and lines up with the sender at each Start. The top right of the page shows what's happening:</p>
+<table>
+  <tr><th>Shows</th><th>Means</th></tr>
+  <tr><td>EXT</td><td>Following the clock</td></tr>
+  <tr><td>EXT STOP</td><td>The sender stopped; everything waits where it is</td></tr>
+  <tr><td>EXT LOCKED</td><td>Following Start, Stop and the beat, with the recorded tempo</td></tr>
+  <tr><td>NO CLOCK</td><td>Nothing's sending clock</td></tr>
+</table>
+
+<h2>A controller's knobs</h2>
+<p>A controller's knobs turn the Groovebox's settings, each picking up the value as the Pod's knobs do. A CC goes where the keys would: to each engine on the controller's channel (or Omni), or to the engine of the selected MIDI track. With nothing set up, the standard numbers make a synth panel:</p>
+<table>
+  <tr><th>CC</th><th>Grains</th><th>DXD-A, DXD-B</th><th>Ensemble</th><th>Organ</th><th>Supersaw</th><th>SMPVO, SMPDR</th></tr>
+  <tr><td>74 Cutoff</td><td>Cutoff</td><td>Cutoff</td><td>Cutoff</td><td>Cutoff</td><td>Cutoff</td><td>Cutoff</td></tr>
+  <tr><td>71 Resonance</td><td>Resonance</td><td>Resonance</td><td>Resonance</td><td>Resonance</td><td>Resonance</td><td>Resonance</td></tr>
+  <tr><td>73 Attack</td><td>Attack</td><td></td><td>Attack</td><td>Attack</td><td>Amp attack</td><td>Attack</td></tr>
+  <tr><td>75 Decay</td><td>Decay</td><td></td><td>Decay</td><td>Decay</td><td>Amp decay</td><td>Decay</td></tr>
+  <tr><td>72 Release</td><td>Release</td><td></td><td>Release</td><td>Release</td><td>Amp release</td><td>Release</td></tr>
+  <tr><td>76 LFO rate</td><td></td><td>LFO SPEED</td><td>LFO rate</td><td></td><td>LFO rate</td><td></td></tr>
+  <tr><td>77 LFO depth</td><td></td><td>PM DEPTH</td><td>Pitch depth</td><td></td><td>Pitch depth</td><td></td></tr>
+</table>
+<p>CC 7, 10, 91 and 93 set any engine's Level, Pan, Reverb send and Delay send. Many controllers' eight knobs send CC 70 to 77, the MIDI standard's Sound Controllers, so seven of them work straight away and CC 70 is free to learn. The LFO depths are centred: the middle is off.</p>
+
+<h2>MIDI Learn</h2>
+<div class="side">
+  <figure><pre class="shot" id="g-midi-learn">wait 2000
+hold enc 1200
+turn 19
+tap b2</pre><figcaption>Learn on, nothing mapped yet</figcaption></figure>
+  <div>
+  <ol>
+    <li>Tap B2 on <code>Global:MIDI</code>. The top line reads <code>LEARN: TURN A SETTING'S KNOB</code>.</li>
+    <li>Go to any page and turn the K1 or K2 that sets what you want.</li>
+    <li>It reads <code>TURN A CONTROLLER KNOB</code>: turn the knob on the controller.</li>
+  </ol>
+  <p>It confirms, e.g. <code>CC70 &gt; SSW Cutoff</code>, and from then on that knob turns that setting from any page, in place of the CC's standard meaning on that channel.</p>
+  </div>
+</div>
+<p>A knob that sends steps rather than positions (a relative encoder) is recognised as it's learned and moves the setting on from where it is. Learn takes knobs that set a value; one that moves a cursor or scrolls a list only acts on its own page. Anything a page's knob sets can be learned: a drawbar, an operator's level, a Supersaw LFO depth with K1 on Filter (it remembers which), the master filter.</p>
+<p>While Learn is on, <code>Global:MIDI</code> lists the mappings, up to 32, each with its channel and CC (<code>r</code> for a relative knob): K2 picks one, B1 clears it, and tapping B2 ends Learn. They're saved to the card, kept whatever Performance is loaded.</p>
 
 <h2>The sustain pedal</h2>
 <p>A pedal sending CC 64 holds notes on every engine, each on its own MIDI channel. Letting go releases every held note except keys still down, and playing a held note again restarts it. Sustained notes count towards an engine's voices.</p>
@@ -40,6 +92,8 @@ turn 19</pre></figure>
   <tr><td>The keyboard does nothing</td><td>Check the cable is Type A and plugged into MIDI In. MIDI doesn't come in over USB.</td></tr>
   <tr><td>The screen is dark</td><td>The screen saver: touch any control to wake it. That first touch does nothing else.</td></tr>
   <tr><td>"No SD card"</td><td>Switch off, push the card fully in, and switch on again.</td></tr>
-  <tr><td>Tempo or bars won't change</td><td>They're locked while an audio track holds audio (<code>LOCKED</code> on Global:Tempo). Clear the tracks first.</td></tr>
+  <tr><td>Tempo or bars won't change</td><td>They're locked while an audio track holds audio (<code>LOCKED</code> on Global:Tempo). Clear the tracks first. While following MIDI clock, the tempo is the sender's.</td></tr>
+  <tr><td>It doesn't follow the DAW</td><td>Is the Clock on <code>Ext</code> (tap B2 on Global:Tempo)? Does it say <code>NO CLOCK</code>? Then the DAW isn't sending clock to that MIDI output: switch on its MIDI clock sync for it.</td></tr>
+  <tr><td>A controller knob does nothing</td><td>Is the controller on the engine's channel? The standard numbers act only on engines with that setting. Turn the knob through the value shown on the page: it picks up there.</td></tr>
   <tr><td>New firmware didn't install</td><td>A Pod new to this firmware needs the bootloader once (Chapter 1).</td></tr>
 </table>

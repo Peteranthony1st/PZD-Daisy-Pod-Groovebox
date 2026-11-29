@@ -150,6 +150,8 @@ class Ui
     // reports back what the pedal last did for the page's live readout:
     // -1 nothing received yet, 0 up, 1 down (polarity already applied).
     bool IsPedalReversed() const { return pedal_reversed_; }
+    // Global:Tempo's Clock: follow incoming MIDI clock (see midi_clock.h).
+    bool IsClockExternal() const { return clock_external_; }
     void SetPedalState(int state) { pedal_state_ = state; }
 
     bool TakePanicRequest()
@@ -293,6 +295,17 @@ class Ui
     // The sequencer track the keyboard plays (and records into) right now:
     // a track selected on Home or open in its settings, else -1 (normal
     // per-engine MIDI channels).
+    // A MIDI CC (not the mod wheel, sustain or all-notes-off, which
+    // main.cpp handles itself), queued from the control interrupt and
+    // applied on the next Update() -- see ui_midicc.cpp.
+    void PushMidiCc(uint8_t channel, uint8_t cc, uint8_t value)
+    {
+        const uint32_t h = cc_q_head_;
+        if(h - cc_q_tail_ >= kCcQueue)
+            return; // full: drop it (the next turn of that knob sends another)
+        cc_q_[h % kCcQueue] = CcMsg{channel, cc, value};
+        cc_q_head_          = h + 1;
+    }
     int GetSeqLiveTrack() const
     {
         return (screen_ == Screen::Home || screen_ == Screen::SeqTrack) ? HomeSeqTrack() : -1;
@@ -1239,6 +1252,8 @@ class Ui
     // What ApplyKnobs() actually calls: KnobPickUp() for the current
     // context, but only once that knob has been turned since arriving
     // here (see their own comment in ui.cpp).
+    // (While a MIDI CC turns a page's knob, these answer for it instead:
+    // see ext_knob_.)
     bool PickUpK1(float raw);
     bool PickUpK2(float raw);
     // For a knob that only scrolls a cursor (a list, a channel, a step):
@@ -1273,6 +1288,10 @@ class Ui
     void OnButton1Release();
     void OnButton2Short();
     void ApplyKnobs();
+    // The page's own knob code for K1/K2 at k1/k2: what ApplyKnobs() runs,
+    // and what a MIDI CC runs to turn a page's knob from anywhere (see
+    // ApplyExternalKnob()).
+    void ApplyPageKnobs(float k1, float k2, KnobContext ctx);
     void UpdateLeds();
     void Draw();
     void DrawHome();
@@ -2424,6 +2443,9 @@ class Ui
     int*         MidiDefaultChannel(int engine);
     void         TriggerSaveMidiDefaults();
     void         SetPedalReversed(bool reversed);
+    // Global:Tempo's B2 tap (see IsClockExternal()), saved as it changes.
+    bool         clock_external_ = false;
+    void         SetClockExternal(bool external);
     void         DrawMidiScreen();
     char looper_status_[24] = {}; // last Default save result, if it failed
     // Same false default as Granular's own now that Global:Dexed's real
@@ -3503,4 +3525,120 @@ class Ui
                : sample_synth_import_drum_breaks_           ? SampleBank::Breaks
                                                             : SampleBank::Kits;
     }
+
+    // --- MIDI CC: the standard map and Learn (ui_midicc.cpp) -----------
+    // Where a knob lives: everything that decides which page's knob code
+    // runs and what it acts on (the screen, the page, the engine, the
+    // B1/B2 toggles that point the knobs). A CC turns that knob by
+    // switching to it for a moment, running the page's own code, and
+    // switching back -- so it behaves exactly as the knob does there.
+    struct NavRef
+    {
+        Screen               screen = Screen::Home;
+        GlobalPage           global_page = GlobalPage::MixTracks;
+        int                  home_slot = 0, cursor_layer = 0, seq_page = 0;
+        LayerPage            layer_page = LayerPage::Status;
+        int                  scene_edit = -1;
+        bool                 song_edit = false;
+        bool                 bypass_fx_delay = false, reverb_tone_b = false;
+        int                  sends_ch = 0;
+        bool                 sends_delay = false;
+        int                  midi_row = 0;
+        DexedParamPage       dexed_page = DexedParamPage::Algo;
+        DexedOpParamPage     dexed_op_page = DexedOpParamPage::Algo;
+        int                  dexed_op_index = 5, dexed_active = 0, dexed_mix_sel = 0;
+        bool                 dexed_vib_sens = false, dexed_mix_gain = false, dexed_fx_delay = false;
+        bool                 dexed_egr34 = false, dexed_egl34 = false, dexed_bp = false;
+        bool                 dexed_pegr34 = false, dexed_pegl34 = false;
+        SupersawParamPage    ssw_page = SupersawParamPage::SuperSaw;
+        bool                 ssw_fenv_sr = false, ssw_aenv_sr = false, ssw_fx_delay = false,
+                             ssw_midi_vel = false;
+        int                  ssw_lfo_dest = 0;
+        DuckPage             duck_page = DuckPage::Source;
+        EnsembleParamPage    ens_page = EnsembleParamPage::Registration;
+        int                  ens_active = 0, ens_lfo_dest = 0, ens_drawbar = 0;
+        bool                 ens_env_sr = false, ens_fx_delay = false, ens_midi_vel = false;
+        SampleSynthParamPage smp_page = SampleSynthParamPage::Filter;
+        SampleSynthMode      smp_mode = SampleSynthMode::Voice;
+        bool                 smp_env_sr = false, smp_mix_gain = false, smp_fx_delay = false;
+        GranularParamPage    gr_page = GranularParamPage::Grain;
+        bool                 gr_env_sr = false, gr_mix_gain = false, gr_fx_delay = false;
+        int                  arp_page = 0, arp_engine = 1, arp_track = -1, arp_setup_sel = 0;
+        int                  mixer_set = 0, mixer_position = 0;
+        bool                 mixer_reverb = false;
+    };
+    NavRef CaptureNav() const;
+    void   SetNav(const NavRef& n);
+    // A controller knob's own pickup: absolute knobs catch the value as
+    // the Pod's do; relative ones move it from where it is.
+    struct ExtKnob
+    {
+        float prev    = -1.f; // last value sent, -1 = none yet
+        bool  engaged = false;
+        float pos     = -1.f; // relative: where it's got to
+    };
+    // Turns `knob` (0 = K1, 1 = K2) of the page `nav` to `value` (0..1),
+    // or by `delta` steps when relative. Returns whether it changed.
+    bool   ApplyExternalKnob(const NavRef& nav, int knob, float value, int delta, ExtKnob& st);
+    int    ext_knob_ = -1;    // while ApplyExternalKnob() runs: the knob it turns
+    bool   ext_apply_ = false; // ... and whether that knob applies (its pickup)
+    bool   k1_pickup_seen_ = false, k2_pickup_seen_ = false; // a setting knob, this tick
+
+    struct CcMsg
+    {
+        uint8_t channel, cc, value;
+    };
+    static constexpr uint32_t kCcQueue = 64;
+    CcMsg             cc_q_[kCcQueue];
+    volatile uint32_t cc_q_head_ = 0, cc_q_tail_ = 0;
+    void              DrainMidiCc();
+    void              HandleMidiCc(uint8_t channel, uint8_t cc, uint8_t value);
+
+    // The standard map: CC 70-79's Sound Controllers and the usual 7,
+    // 10, 91 and 93, on each engine's own channel (or the selected MIDI
+    // track's engine, as the keys go).
+    static constexpr int kStdCcs = 11;
+    static const uint8_t kStdCc[kStdCcs];
+    bool   StdNav(int engine, int std, NavRef* nav, int* knob) const;
+    ExtKnob std_knob_[8][kStdCcs];
+
+    // Learn: Global:MIDI's B2 arms it; the next setting knob turned on
+    // any page is the target, the next controller knob turned is bound.
+    struct CcMap
+    {
+        uint8_t channel; // 0..15
+        uint8_t cc;
+        uint8_t knob;     // 0 = K1, 1 = K2
+        uint8_t relative; // 1 = the controller sends steps, not positions
+        NavRef  nav;
+        char    name[20]; // e.g. "SSW Cutoff"
+    };
+    static constexpr int kCcMaps = 32;
+    CcMap   cc_maps_[kCcMaps];
+    int     cc_map_count_ = 0;
+    ExtKnob cc_map_knob_[kCcMaps];
+    enum class Learn
+    {
+        Off,
+        WaitKnob, // turn a setting's knob on any page
+        WaitCc    // now turn a controller knob
+    };
+    Learn    learn_ = Learn::Off;
+    NavRef   learn_nav_;
+    int      learn_knob_ = 0;
+    char     learn_name_[20] = "";
+    int      learn_ch_ = -1, learn_cc_ = -1, learn_n_ = 0, learn_repeats_ = 0, learn_last_ = -1;
+    uint32_t learn_first_ms_ = 0;
+    char     cc_toast_[28] = ""; // "CC70 > SSW Cutoff", shown for a moment
+    uint32_t cc_toast_ms_ = 0;
+    int      cc_list_cursor_ = 0; // Global:MIDI in Learn: the mapping K2 picks
+    char     footer_k1_label_[16] = "", footer_k2_label_[16] = ""; // last drawn
+    void     LearnCaptureKnob(int knob);
+    void     LearnFinish(bool relative);
+    void     CcAreaName(char* out, size_t n) const;
+    void     SaveCcMaps();
+    void     DeleteCcMap(int i);
+    void     DrawLearnOverlay();
+    void     DrawMidiLearnScreen();
+
 };

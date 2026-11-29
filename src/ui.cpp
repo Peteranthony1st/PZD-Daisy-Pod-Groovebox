@@ -212,6 +212,12 @@ void Ui::ApplyStartupDefaults()
     if(PerformanceStore::LoadLooperDefault(&looper_default_on_))
         looper_enabled_ = looper_default_on_;
     PerformanceStore::LoadPedalReversed(&pedal_reversed_);
+    PerformanceStore::LoadClockExternal(&clock_external_);
+    {
+        uint32_t n = 0;
+        if(PerformanceStore::LoadCcMaps(cc_maps_, kCcMaps, sizeof(CcMap), &n))
+            cc_map_count_ = (int)n;
+    }
     {
         uint32_t mins;
         if(PerformanceStore::LoadScreenSaver(&mins))
@@ -342,6 +348,8 @@ void Ui::Update(const UiControlEvents& events)
         }
     }
 
+    // A controller's knobs, asleep or not (they don't wake the screen).
+    DrainMidiCc();
     if(UpdateSaver(ev))
     {
         UpdateLeds();
@@ -2021,8 +2029,8 @@ void Ui::HandleButton2(const UiControlEvents& events)
     }
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::Midi)
     {
-        // Button2's only job here: held 800ms, save every engine's
-        // channel as the power-on default (same hold as Global:Tempo's).
+        // Held 800ms, save every engine's channel as the power-on default
+        // (same hold as Global:Tempo's); a tap switches MIDI Learn.
         if(b.Pressed() && b.TimeHeldMs() > 800.f && !button2_long_fired_)
         {
             button2_long_fired_ = true;
@@ -2032,16 +2040,22 @@ void Ui::HandleButton2(const UiControlEvents& events)
         {
             if(!button2_long_fired_ && events.btn2_held_ms > 800.f)
                 TriggerSaveMidiDefaults();
+            else if(!button2_long_fired_)
+            {
+                learn_          = learn_ == Learn::Off ? Learn::WaitKnob : Learn::Off;
+                cc_list_cursor_ = 0;
+                RearmMovedK2(); // the list doesn't jump on arrival
+            }
             button2_long_fired_ = false;
         }
     }
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::Tempo)
     {
-        // Button2 does nothing else on this page -- save the current
-        // global settings as the startup default (see
-        // TriggerSaveDefaults()/PerformanceStore::SavePrefs()). A hold,
-        // not a tap, since this is a deliberate write, same weight as
-        // File's hold-to-Load/Status's hold-to-Clear.
+        // A hold saves the current global settings as the startup
+        // default (see TriggerSaveDefaults()/PerformanceStore::SavePrefs())
+        // -- a hold, not a tap, since this is a deliberate write, same
+        // weight as File's hold-to-Load/Status's hold-to-Clear. A tap
+        // switches the Clock between Internal and External.
         if(b.Pressed() && b.TimeHeldMs() > 800.f && !button2_long_fired_)
         {
             button2_long_fired_ = true;
@@ -2051,6 +2065,8 @@ void Ui::HandleButton2(const UiControlEvents& events)
         {
             if(!button2_long_fired_ && events.btn2_held_ms > 800.f)
                 TriggerSaveDefaults();
+            else if(!button2_long_fired_)
+                SetClockExternal(!clock_external_);
             button2_long_fired_ = false;
         }
     }
@@ -2117,6 +2133,8 @@ void Ui::OnButton1Short()
         case Screen::Global:
             if(global_page_ == GlobalPage::Tempo)
                 tempo_->ToggleMetronome();
+            else if(global_page_ == GlobalPage::Midi && learn_ != Learn::Off)
+                DeleteCcMap(cc_list_cursor_); // Learn's list: clear the one picked
             else if(global_page_ == GlobalPage::Midi)
                 SetPedalReversed(!pedal_reversed_); // Norm <-> Rev
             else if(global_page_ == GlobalPage::MixTracks || global_page_ == GlobalPage::MixSynths)
@@ -3757,6 +3775,9 @@ void Ui::SyncPickupTargets(KnobContext ctx)
 // where it was on arrival.
 bool Ui::PickUpK1(float raw)
 {
+    if(ext_knob_ >= 0)
+        return ext_knob_ == 0 && ext_apply_;
+    k1_pickup_seen_ = true;
     if(!MovedK1(raw))
         return false;
     size_t ci = (size_t)last_knob_context_;
@@ -3765,6 +3786,9 @@ bool Ui::PickUpK1(float raw)
 
 bool Ui::PickUpK2(float raw)
 {
+    if(ext_knob_ >= 0)
+        return ext_knob_ == 1 && ext_apply_;
+    k2_pickup_seen_ = true;
     if(!MovedK2(raw))
         return false;
     size_t ci = (size_t)last_knob_context_;
@@ -3773,6 +3797,8 @@ bool Ui::PickUpK2(float raw)
 
 bool Ui::MovedK1(float raw)
 {
+    if(ext_knob_ >= 0)
+        return false; // a cursor knob isn't turned from a controller
     if(!k1_moved_ && fabsf(raw - k1_entry_raw_) >= kPickupMove)
         k1_moved_ = true;
     return k1_moved_;
@@ -3780,6 +3806,8 @@ bool Ui::MovedK1(float raw)
 
 bool Ui::MovedK2(float raw)
 {
+    if(ext_knob_ >= 0)
+        return false;
     if(!k2_moved_ && fabsf(raw - k2_entry_raw_) >= kPickupMove)
         k2_moved_ = true;
     return k2_moved_;
@@ -3926,6 +3954,20 @@ void Ui::ApplyKnobs()
         // Where the knobs are on arrival -- see PickUpK1()/PickUpK2().
         RearmMoved();
     }
+    k1_pickup_seen_ = k2_pickup_seen_ = false;
+    ApplyPageKnobs(k1, k2, ctx);
+    // Learn: a setting knob turned here is the one to map.
+    if(learn_ == Learn::WaitKnob && !(screen_ == Screen::Global && global_page_ == GlobalPage::Midi))
+    {
+        if(k1_moved_ && k1_pickup_seen_)
+            LearnCaptureKnob(0);
+        else if(k2_moved_ && k2_pickup_seen_)
+            LearnCaptureKnob(1);
+    }
+}
+
+void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
+{
     size_t ci = (size_t)ctx;
 
     switch(screen_)
@@ -4172,7 +4214,8 @@ void Ui::ApplyKnobs()
             }
             if(global_page_ == GlobalPage::Tempo && !tempo_->IsLocked())
             {
-                if(PickUpK1(k1))
+                // Following MIDI clock, the sender sets the tempo.
+                if(PickUpK1(k1) && !(clock_external_ && g_clock_receiving))
                     tempo_->SetBpm(50.f + k1 * (240.f - 50.f));
                 if(PickUpK2(k2))
                 {
@@ -4284,6 +4327,12 @@ void Ui::ApplyKnobs()
                         file_status_[0] = '\0';
                     file_cursor_ = idx;
                 }
+            }
+            else if(global_page_ == GlobalPage::Midi && learn_ != Learn::Off)
+            {
+                // Learn's list: K2 picks a mapping.
+                if(MovedK2(k2) && cc_map_count_ > 0)
+                    cc_list_cursor_ = (int)(Clampf(k2, 0.f, 0.999f) * (float)cc_map_count_);
             }
             else if(global_page_ == GlobalPage::Midi)
             {
@@ -5523,6 +5572,7 @@ void Ui::Draw()
         else
             panic_shown_ms_ = 0;
     }
+    DrawLearnOverlay();
     disp_->Update();
 }
 
@@ -5557,6 +5607,14 @@ void Ui::DrawControlRow(int         row_y,
     constexpr int kIconR     = 2;
     constexpr int kClearance = 2;
     constexpr int kMargin    = 1;
+
+    // The knob row's names, for naming a learned MIDI CC (see
+    // LearnCaptureKnob()).
+    if(row_y == kFooterRow1Y)
+    {
+        snprintf(footer_k1_label_, sizeof(footer_k1_label_), "%s", left_label ? left_label : "");
+        snprintf(footer_k2_label_, sizeof(footer_k2_label_), "%s", right_label ? right_label : "");
+    }
 
     if(divider_y >= 0)
         disp_->DrawLine(0, divider_y, disp_->Width() - 1, divider_y, true);
@@ -6134,7 +6192,12 @@ bool Ui::SeqFindNoteAt(int t, const SeqGridView& v, int col, int note, int* vel,
             if(e.note != note)
                 continue;
             if(e.velocity == 0)
+            {
+                // Off on its own start: held the whole loop (as it plays).
                 *len = (e.tick + v.len_ticks - ev[i].tick) % v.len_ticks;
+                if(*len == 0)
+                    *len = v.len_ticks;
+            }
             break;
         }
         return true;
@@ -6337,6 +6400,8 @@ void Ui::DrawSeqGridPage(int t)
                 if(e.velocity == 0)
                 {
                     uint32_t ln = (e.tick + v.len_ticks - ev[i].tick) % v.len_ticks;
+                    if(ln == 0)
+                        ln = v.len_ticks; // held the whole loop
                     len_cells   = (int)((ln + v.step / 2) / v.step);
                     if(len_cells < 1)
                         len_cells = 1;
@@ -7965,7 +8030,10 @@ void Ui::DrawGlobalScreen()
     }
     if(global_page_ == GlobalPage::Midi)
     {
-        DrawMidiScreen();
+        if(learn_ != Learn::Off)
+            DrawMidiLearnScreen();
+        else
+            DrawMidiScreen();
         return;
     }
     if(global_page_ == GlobalPage::Speed)
@@ -8177,7 +8245,7 @@ void Ui::DrawGlobalScreen()
         // progress bar, same pattern as Global:File's Hold=New/Load --
         // see TriggerSaveDefaults()'s comment for why this is a hold,
         // not a tap.
-        if(pod_->button2.Pressed())
+        if(pod_->button2.Pressed() && pod_->button2.TimeHeldMs() > 200.f) // a tap is the Clock
         {
             float held = pod_->button2.TimeHeldMs();
             int   w    = (int)(Clampf(held / 800.f, 0.f, 1.f) * (disp_->Width() - 2));
@@ -8212,7 +8280,14 @@ void Ui::DrawGlobalScreen()
 
         // Right of the BPM: the "save as default" result, else a locked
         // hint (Bars/BPM can't change while layers hold audio).
+        // External: EXT while clocks arrive (STOP while a MIDI Stop holds
+        // it), NO CLOCK while they don't.
+        const char* ext_note = !g_clock_receiving ? "NO CLOCK"
+                               : g_ext_stopped     ? "EXT STOP"
+                               : tempo_->IsLocked() ? "EXT LOCKED"
+                                                    : "EXT";
         const char* note = tempo_status_[0] != '\0' ? tempo_status_
+                           : clock_external_         ? ext_note
                            : tempo_->IsLocked()      ? "LOCKED"
                                                      : "";
         if(note[0] != '\0')
@@ -8238,8 +8313,9 @@ void Ui::DrawGlobalScreen()
         snprintf(bpm_val, sizeof(bpm_val), "%d", (int)(tempo_->GetBpm() + 0.5f));
         snprintf(bars_val, sizeof(bars_val), "%d", tempo_->GetBars());
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "BPM", bpm_val, bars_val, "Bars");
-        DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Metro on/off", "", "",
-                         "Hold=Default");
+        // B2: the Clock (a tap), Int or Ext; held, the defaults.
+        DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Metro on/off", "",
+                         clock_external_ ? "Ext" : "Int", "Hold=Def");
     }
     else if(global_page_ == GlobalPage::Filter) // master-bus filter, applied
          // once to the full mix in main.cpp, not per-layer like the Layer
@@ -10847,6 +10923,24 @@ void Ui::SetPedalReversed(bool reversed)
         midi_status_[0] = '\0';
     else
         snprintf(midi_status_, sizeof(midi_status_), "%s",
+                  PerformanceStore::IsCardPresent() ? "Not saved" : "No SD card");
+}
+
+void Ui::SetClockExternal(bool external)
+{
+    if(external == clock_external_)
+        return;
+    // Saved straight away, same as Global:MIDI's pedal polarity.
+    if(!PerformanceStore::IsCardPresent())
+        PerformanceStore::Remount();
+    g_audio_suspended = true; // see TriggerSave() -- a blocking SD write
+    bool ok           = PerformanceStore::SaveClockExternal(external);
+    g_audio_suspended = false;
+    clock_external_   = external; // applied either way
+    if(ok)
+        tempo_status_[0] = '\0';
+    else
+        snprintf(tempo_status_, sizeof(tempo_status_), "%s",
                   PerformanceStore::IsCardPresent() ? "Not saved" : "No SD card");
 }
 

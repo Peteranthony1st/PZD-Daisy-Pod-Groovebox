@@ -29,6 +29,12 @@ extern volatile bool g_seq_hold;
 // repeats in. Written by AudioCallback(), read by the UI.
 extern volatile uint32_t g_loop_starts;
 
+// Global:Tempo's Clock External (see midi_clock.h): whether MIDI clocks
+// are arriving, and whether a MIDI Stop is holding everything where it
+// is. Written by AudioCallback(), read by the UI.
+extern volatile bool g_clock_receiving;
+extern volatile bool g_ext_stopped;
+
 // Live level meters + clip-indicator latches for the 4 Mixer channels
 // that don't otherwise have anywhere to track this (the 4 loop layers
 // already have their own, see LooperLayer::GetLevel()/IsClipping()) --

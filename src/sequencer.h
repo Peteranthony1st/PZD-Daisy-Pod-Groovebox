@@ -119,6 +119,9 @@ class MidiSequencer
     // printing, which mustn't flip a track that's already where it wants
     // it. Only acts on a Playing/Paused track.
     void RequestPlay(int t, bool play) { req_play_[t] = play ? 1 : 2; }
+    // The next start carries on from where the clock is (a MIDI Continue)
+    // instead of from bar 1: loop count and chains keep their place.
+    void RequestResume() { resume_ = true; }
     // B1 hold, as on a layer: Empty/Playing/Paused -> Armed (the caller
     // also asks the tempo clock for its count-in).
     void RequestRecord(int t) { req_record_[t] = true; }
@@ -386,4 +389,5 @@ class MidiSequencer
     void FlushPreRoll(int t);
     uint32_t loop_count_     = 0; // loop wraps seen, for tracks longer than the loop
     bool     was_running_    = false;
+    volatile bool resume_    = false;
 };

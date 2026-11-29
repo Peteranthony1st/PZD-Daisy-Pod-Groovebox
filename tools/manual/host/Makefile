@@ -7,7 +7,7 @@ FLAGS = -std=gnu++17 -O1 -w -MMD -MP -D'section(x)=used' -include fake/stm32h7xx
         -Ifake -I$(SRC) -I$(SRC)/libDaisy/src -I$(SRC)/DaisySP/Source \
         -I$(SRC)/DaisySP/DaisySP-LGPL/Source \
         $(addprefix -I,$(shell find $(SRC)/DaisySP/Source $(SRC)/DaisySP/DaisySP-LGPL/Source -type d))
-FW    = ui ui_supersaw ui_lfo ui_graphics font_tomthumb performance_store looper_layer \
+FW    = ui ui_supersaw ui_lfo ui_midicc ui_graphics font_tomthumb performance_store looper_layer \
         tempo_clock granular_engine dexed_synth dexed_sysex dexed_factory_data \
         dattorro_reverb ensemble_synth ensemble_factory_data supersaw_synth sample_synth \
         sequencer arpeggiator

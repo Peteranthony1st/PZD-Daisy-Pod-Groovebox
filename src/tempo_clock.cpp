@@ -52,6 +52,13 @@ uint32_t TempoClock::GetLoopTick(uint32_t ppq) const
     return beats * ppq + (frac < ppq ? frac : ppq - 1);
 }
 
+double TempoClock::GetLoopBeats() const
+{
+    const float spb   = SamplesPerBeat();
+    const int   beats = GetBarInLoop() * kBeatsPerBar + GetBeatInBar();
+    return (double)beats + (spb > 0.f ? phase_samples_ / (double)spb : 0.0);
+}
+
 void TempoClock::SetBpm(float bpm)
 {
     if(locked_)

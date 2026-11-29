@@ -25,6 +25,7 @@
 #include "dattorro_reverb.h"
 #include "duck.h"
 #include "live_fx.h"
+#include "midi_clock.h"
 
 using namespace daisy;
 
@@ -650,6 +651,12 @@ volatile uint32_t g_seq_tick       = 0;
 volatile uint32_t g_seq_loop_ticks = 0;
 volatile bool     g_seq_running    = false;
 volatile uint32_t g_seq_record_starts = 0; // count-ins finished, see Tick()
+// MIDI clock in (see midi_clock.h): fed by the MIDI loop, followed by the
+// audio callback while Global:Tempo's Clock is External.
+static MidiClockIn g_clock_in;
+volatile bool      g_ext_stopped  = false; // a MIDI Stop holds everything where it is
+volatile uint32_t  g_seq_restarts = 0;     // a MIDI Start: the sequencer starts over
+volatile uint32_t  g_seq_resumes  = 0;     // a MIDI Continue: it carries on from there
 // Which engine a live key went to while a sequencer track had the
 // keyboard (-1 = channel routing), so its NoteOff follows it even if the
 // selection changed in between.
@@ -1103,7 +1110,26 @@ void ControlTimerCallback(void*)
                         SustainPedal(e, SustainDown(raw));
                     }
             }
+            // Every other CC turns a setting: the standard map or a
+            // learned knob, applied by the UI (see ui_midicc.cpp).
+            else
+                ui.PushMidiCc(cc.channel, cc.control_number, cc.value);
         }
+        // MIDI clock and transport, stamped as they're read (this runs
+        // once a millisecond, so to within 1 ms).
+        else if(event.type == SystemRealTime)
+        {
+            switch(event.srt_type)
+            {
+                case daisy::TimingClock: g_clock_in.OnClock(System::GetTick()); break;
+                case daisy::Start: g_clock_in.OnStart(); break;
+                case daisy::Continue: g_clock_in.OnContinue(); break;
+                case daisy::Stop: g_clock_in.OnStop(); break;
+                default: break;
+            }
+        }
+        else if(event.type == SystemCommon && event.sc_type == daisy::SongPositionPointer)
+            g_clock_in.OnSongPosition(event.AsSongPositionPointer().position);
     }
     ui.SetPedalState(g_sus_raw_any == 0 ? -1 : (SustainDown(g_sus_raw_any) ? 1 : 0));
 
@@ -1115,10 +1141,101 @@ void ControlTimerCallback(void*)
     // sequencer had sent the bar's chord, the old chord on the bar line.
     const uint32_t seq_tick    = g_seq_tick;
     const uint32_t seq_loop    = g_seq_loop_ticks;
-    const bool     seq_running = g_seq_running;
+    // A MIDI Start while playing stops the sequencer for one tick, so it
+    // starts over from bar 1; a Continue keeps its place.
+    static uint32_t seen_restarts = 0, seen_resumes = 0;
+    const bool      restart       = g_seq_restarts != seen_restarts;
+    seen_restarts                 = g_seq_restarts;
+    if(g_seq_resumes != seen_resumes)
+    {
+        seen_resumes = g_seq_resumes;
+        sequencer.RequestResume();
+    }
+    const bool seq_running = g_seq_running && !restart;
     sequencer.Tick(seq_tick, seq_loop, seq_running, g_seq_record_starts);
     ArpTick(seq_tick, seq_loop, seq_running);
     GridPreview();
+}
+
+// Global:Tempo's Clock External, once per audio block (see midi_clock.h):
+// the tempo follows the sender's while no audio is held or recording;
+// Start goes to bar 1, Stop holds everything where it is, Continue carries
+// on; and the loop is trimmed onto the sender's position while the tempos
+// match. Returns the trim for the block's speed.
+volatile bool g_clock_receiving = false; // for Global:Tempo's EXT
+static float FollowMidiClock(float project_speed)
+{
+    static ClockFollow follow;
+    static bool        was_ext = false;
+    const bool         ext     = ui.IsClockExternal();
+    if(ext != was_ext)
+    {
+        was_ext = ext;
+        follow.Reset();
+        g_ext_stopped = false;
+    }
+    if(!ext)
+    {
+        g_clock_receiving = false;
+        return 1.f;
+    }
+    bool recording = false;
+    for(int L = 0; L < kNumLayers; L++)
+    {
+        const LayerState st = layers[L].GetState();
+        recording = recording || st == LayerState::Recording || st == LayerState::Overdubbing
+                    || st == LayerState::ArmedCountIn || st == LayerState::ArmedOverdubCountIn;
+    }
+    ClockFollow::In fi;
+    fi.s          = g_clock_in.Read();
+    fi.now_tick   = System::GetTick();
+    fi.tick_freq  = g_clock_in.TickFreq();
+    fi.own_bpm    = tempo.GetBpm();
+    fi.own_beats  = tempo.GetLoopBeats();
+    fi.loop_beats = tempo.GetBars() * TempoClock::kBeatsPerBar;
+    fi.tempo_free = !tempo.IsLocked() && !recording;
+    fi.trim_ok    = project_speed == 1.f;
+    const ClockFollow::Out o = follow.Update(fi);
+    g_clock_receiving        = o.receiving;
+
+    if(o.set_bpm)
+    {
+        tempo.SetBpm(o.bpm);
+        tempo.SetBars(tempo.GetBars()); // a slower tempo fits fewer (see MaxBarsForBpm())
+    }
+    if(o.transport == ClockFollow::kStop)
+        g_ext_stopped = true;
+    else if(o.transport == ClockFollow::kStart)
+    {
+        g_ext_stopped  = false;
+        g_seq_restarts = g_seq_restarts + 1;
+    }
+    else if(o.transport == ClockFollow::kContinue)
+    {
+        if(g_ext_stopped)
+            g_seq_resumes = g_seq_resumes + 1;
+        g_ext_stopped = false;
+    }
+    if(o.jump)
+    {
+        // Every audio track by the same distance, as a scrub moves them.
+        const float spb    = 60.f / tempo.GetBpm() * tempo.GetSampleRate();
+        const float target = (float)o.jump_beats * spb;
+        const float delta  = target - (float)tempo.GetLoopBeats() * spb;
+        for(int L = 0; L < kNumLayers; L++)
+        {
+            if(!layers[L].HasContent())
+                continue;
+            const float len = (float)layers[L].GetRecordedLength();
+            float pos = o.transport == ClockFollow::kStart ? target : layers[L].GetPlayPosRaw() + delta;
+            pos             = fmodf(pos, len);
+            if(pos < 0.f)
+                pos += len;
+            layers[L].SetPlayPosRaw(pos);
+        }
+        tempo.SetPhaseToPosition(target);
+    }
+    return o.trim;
 }
 
 // The codec's DMA buffers sit in a deliberately non-cacheable RAM region
@@ -1282,7 +1399,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // and the tempo clock's own tick rate -- see Ui::GetProjectSpeed(),
     // TempoClock::Process(), LooperLayer::Process(). Read here, before
     // the loops below, since both need it.
-    const float project_speed = ui.GetProjectSpeed(); // sample_rate already read above
+    const float vari_speed    = ui.GetProjectSpeed(); // sample_rate already read above
+    const float project_speed = vari_speed * FollowMidiClock(vari_speed);
 
     // Skipped along with the loop layers below when Global:Looper is off
     // -- ResetPhase() (called once, right when it's switched off) already
@@ -1290,7 +1408,9 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // a clean bar-1-beat-1 rest state, and not calling Process() here is
     // what keeps it sitting there (frozen, not just paused) instead of
     // silently continuing to advance in the background while disabled.
-    bool looper_enabled = ui.IsLooperEnabled();
+    // A MIDI Stop (Clock External) holds it the same way, without the
+    // reset, so a Continue picks up where it stopped.
+    bool looper_enabled = ui.IsLooperEnabled() && !g_ext_stopped;
     static uint8_t  live_wrap[256];
     static uint32_t live_prev_tick = 0;
     static bool     live_was_watching = false;
@@ -2128,6 +2248,7 @@ int main(void)
         hw.midi.Init(midi_config);
         hw.encoder.Init(seed::D26, seed::D25, seed::D13);
     }
+    g_clock_in.Init(System::GetTickFreq());
     hw.midi.StartReceive();
 
     // 64, not 48 -- exactly matches msfa's own fixed 64-sample

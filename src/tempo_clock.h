@@ -100,6 +100,9 @@ class TempoClock
     // Position in the loop in 1/ppq-beat ticks (0 at bar 1 beat 1) -- the
     // MIDI sequencer's clock. Call from the audio callback, which owns it.
     uint32_t GetLoopTick(uint32_t ppq) const;
+    // The same position in beats, to the sample -- what MIDI clock
+    // following compares with the sender's (see midi_clock.h).
+    double GetLoopBeats() const;
 
     // --- Metronome --------------------------------------------------
     // Turns the audible click on/off for regular beats during normal
