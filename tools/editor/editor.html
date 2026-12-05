@@ -1699,6 +1699,7 @@ roll.addEventListener("mousedown", (e) => {
   const h = hit(w);
   if (h) {
     selected = h.n;
+    if (h.edge) roll.style.cursor = "ew-resize";
     drag = h.edge ? { mode: "len", note: h.n, len0: h.n.len }
                   : { mode: "move", note: h.n, x0: w.x, row0: w.row, dtick: 0, drow: 0, moved: false };
   } else {
@@ -1711,6 +1712,14 @@ roll.addEventListener("mousedown", (e) => {
     sendSoon("add" + tick + ":" + note, [0x18, gt, ...at(n), 100, ...n21(n.len)]);
   }
   draw();
+});
+
+// Over a note's right edge the pointer shows it drags the length.
+roll.addEventListener("mousemove", (e) => {
+  if (drag) return;
+  const w = info() && where(e);
+  const h = w && !w.inRuler && !w.inKeys && w.row >= 0 && w.row < rows() && hit(w);
+  roll.style.cursor = h && h.edge ? "ew-resize" : "";
 });
 
 window.addEventListener("mousemove", (e) => {
