@@ -1,6 +1,8 @@
 // FatFs over a folder on the computer, for the host renderer. The folder
 // is $PZD_HOST_SD; without it there's no card (f_mount fails).
 #include "ff.h"
+#include "ff_gen_drv.h"
+#include "per/sdmmc.h"
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -181,3 +183,8 @@ FRESULT f_stat(const TCHAR* path, FILINFO* fno)
     }
     return FR_OK;
 }
+
+// FatFs's driver table (see fake/ff_gen_drv.h): empty, no drives linked.
+extern "C" { Disk_drvTypeDef disk = {}; }
+extern "C" { extern const Diskio_drvTypeDef SD_Driver; const Diskio_drvTypeDef SD_Driver = {}; }
+SD_HandleTypeDef hsd1;

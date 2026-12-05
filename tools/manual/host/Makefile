@@ -14,7 +14,7 @@ FW    = ui ui_supersaw ui_lfo ui_midicc ui_graphics font_tomthumb performance_st
 MSFA  = exp2 freqlut sin fm_op_kernel fm_core env pitchenv lfo porta dx7note EngineMsfa
 DSP   = $(shell find $(SRC)/DaisySP/Source $(SRC)/DaisySP/DaisySP-LGPL/Source -name '*.cpp')
 OBJ   = $(addprefix obj/fw_,$(addsuffix .o,$(FW))) $(addprefix obj/msfa_,$(addsuffix .o,$(MSFA))) \
-        $(patsubst %.cpp,obj/dsp_%.o,$(notdir $(DSP))) obj/render.o obj/host_ff.o obj/host_dir.o obj/oled_fonts.o
+        $(patsubst %.cpp,obj/dsp_%.o,$(notdir $(DSP))) obj/render.o obj/host_ff.o obj/host_usb.o obj/host_dir.o obj/oled_fonts.o
 
 render: $(OBJ)
 	$(CXX) -o $@ $(OBJ)
@@ -26,6 +26,8 @@ obj/msfa_%.o: $(SRC)/msfa/%.cpp | obj
 obj/render.o: render.cpp | obj
 	$(CXX) $(FLAGS) -c $< -o $@
 obj/host_ff.o: host_ff.cpp | obj
+	$(CXX) $(FLAGS) -c $< -o $@
+obj/host_usb.o: host_usb.cpp | obj
 	$(CXX) $(FLAGS) -c $< -o $@
 obj/host_dir.o: host_dir.c | obj
 	cc -O1 -c $< -o $@

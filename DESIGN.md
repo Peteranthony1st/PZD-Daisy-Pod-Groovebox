@@ -3685,19 +3685,12 @@ A few things that are intentional, not bugs:
   a hole in it, since the manifest doesn't verify each slot still exists
   on delete. Ensemble has no import feature, so this specific risk
   doesn't apply there.
-- **No SD card hot-swapping while powered on**: the SD socket is
-  hand-wired with no card-detect pin (see *Hardware* above), so the
-  firmware has no way to know a card was physically pulled and
-  reinserted while the Pod stays on — `PerformanceStore::Remount()`
-  (triggered automatically on Home→Global, and manually via the "Retry"
-  button when Global:Perf/Export show "No SD card") re-runs `f_mount()`,
-  which recovers a merely-stale mount, but not a card that was actually
-  swapped live: the low-level SDMMC peripheral can be left in a state a
-  plain re-`Init()` doesn't cleanly recover from (a proper fix needs a
-  full `HAL_SD_DeInit()`/re-`Init()` cycle, which broke the *boot-time*
-  mount when tried and was reverted rather than risk it further without
-  more careful testing). Power off before swapping cards, then power
-  back on — every boot-time mount in testing has been reliable.
+- **A card swapped while powered on is found on the next Remount, not at
+  once**: the SD socket is hand-wired with no card-detect pin (see
+  *Hardware* above), so a pulled card shows only when something reads
+  it (FR_DISK_ERR/FR_NOT_READY then mark it gone), and one put back only
+  on Retry or Home→Global. See *The SD card taken out and put back*
+  below.
 
 ## Files
 
@@ -6509,3 +6502,323 @@ Learn: Global:Filter's cutoff learned to CC 70 drove it, and was still
 there after a restart from the card; a knob sending 1s learned to
 Global:Delay's K2 was taken as relative, 20 steps up moved it 16%, 10
 down 8%; B1 cleared a mapping.
+
+## USB MIDI: in, out, clock out and thru
+
+The Seed's own micro-USB port (the one that powers the Pod) is the
+Groovebox's own USB device, `src/usb_device.cpp` (see *USB audio* below
+for its sound card, *USB disk* for the drive it's instead when started
+for it): "PZD Groovebox", a class-compliant USB MIDI interface. As the
+drive there's no MIDI. `g_usb_midi` in main.cpp is libDaisy's
+`MidiHandler` over its `UsbMidiTransport`. The Pod has no MIDI OUT jack
+(its TX pin is the encoder's click), so USB is the only way out.
+
+### In
+
+The 1 kHz MIDI loop's event handling is one lambda (`handle_event`) fed
+first by the TRS jack, then by USB, so USB plays exactly as MIDI IN
+does: notes, CC and Learn, the pedal, pitch bend, clock and transport.
+The handler's 256-event queue is ~37 KB, in D2 RAM (`DSY_D2_BSS`).
+Received packets are parsed in the USB interrupt, as libDaisy's own
+transport did.
+
+### Out
+
+Everything to send in a 1 kHz tick is collected by `UsbOut()` (IRQs off
+around the buffer: a sequencer edit's note-off can come from the main
+loop) and handed over by `UsbFlush()` at the tick's end, only while a
+host has the device configured. The transport only queues it (USB-MIDI
+packets in a ring: head the tick's, tail the USB interrupt's); the USB
+interrupt sends it, 64 bytes a packet, at each 1 ms start-of-frame
+(enabled for this) and as each packet completes — the tick preempts USB,
+so the two never drive the USB hardware at once.
+
+- **Clock** (`UsbClockOut()`, before the sequencer's tick so a Start
+  precedes its first beat's notes), only while the Clock is Internal:
+  Start plus the first clock when the loop starts running (always from
+  bar 1), a clock every 4 sequencer ticks (96 ppq → 24), Stop when it
+  stops. A jump of more than two clocks (a scrub) sends none.
+- **MIDI tracks' notes** (`UsbTrackNote()`), from `SeqNote()` when the
+  track's arp is off and `ArpNote()` for a track's arp, so the notes as
+  heard, on the engine's channel (Omni → 1). The note-on's channel is
+  kept per track and note, for its note-off.
+- **Thru** (`UsbThru()`): the TRS jack's channel messages (ChannelMode as
+  CC); not real-time, as the Groovebox sends its own clock.
+
+### Real-time bytes (fork f78e0650)
+
+libDaisy's `MidiUsbTransport` sent one-byte real-time messages under CIN
+0x5 (a single-byte System Common message); hosts drop real-time bytes
+that way — macOS did, and no clock arrived. Fixed there, and
+`UsbMidiTransport` sends them under CIN 0xF.
+
+### Testing
+
+On the Pod with a Mac and a small CoreMIDI tool: notes from the Mac
+played the Supersaw; a 120 BPM clock was followed. Out: Start and Stop
+at the loop's start and stop, 1194 clocks over 24 s measured 124.04 BPM
+against Global:Tempo's 124, every clock within 2.2 ms (the 1 kHz tick
+and USB's 1 ms frames); drums on channel 10 and a track on 1 with
+matching note-offs; an MPK's keys and CC 74/75 passed through.
+
+## The SD card taken out and put back
+
+With no card-detect pin, a pulled card is found when a read or write
+fails: `SetError()` takes FR_DISK_ERR or FR_NOT_READY as the card gone
+(`card_ready` false), so every card page shows No SD card with Retry
+and nothing else tries the card.
+
+`Remount()` first mounts as before; a card that's there is left alone.
+Only if that fails does it restart the SD side as at power-on:
+
+- FatFs runs a drive's start-up once (`disk.is_initialized` in
+  diskio.c), so a re-inserted card never got its handshake — cleared
+  for the SD driver.
+- `HAL_SD_DeInit()` puts the handle back to RESET, so `HAL_SD_Init()`
+  runs `MspInit` again.
+- The SDMMC is reset through the RCC. A card pulled mid-read leaves the
+  SDMMC's internal DMA on, which DeInit doesn't clear: the high-speed
+  switch's CMD6 read then failed (HAL error 0x10000000), and a second
+  try hung in the HAL's wait for the card's transfer state, whose
+  timeout is 0xFFFFFFFF ms.
+
+The first try re-initialised the card on every Remount, working card
+or not, and crashed in testing, so only a failed mount does this. If
+it still fails, `GetMountError()` ("mnt:<FatFs> sd:<HAL error>") shows
+under No SD card on Global:Perf, Snap and SD Mgmt. A successful re-read
+clears a page's old "Read fail".
+
+Tested on the Pod: pulled on Global:Perf, put back, Retry, then a
+Performance loaded; normal use with the card left in unchanged.
+
+## USB disk: the card as a drive
+
+`Global:USB` puts the card on a computer over the USB cable (USB mass
+storage), for copying files and new firmware without taking it out. The
+Pod is the Groovebox (MIDI and audio) or the drive for a whole start --
+never both, never switching on the fly (see *What didn't work*).
+
+### Asking for it
+
+B2 (Start) asks, B2 (Restart) confirms. `UsbDevice::RestartIntoDisk()`
+writes a word and its complement to RTC backup registers 30 and 31 (kept
+through a reset; a flag in the backup SRAM, beside libDaisy's BootInfo,
+didn't survive the bootloader) and resets through the bootloader with
+its timeout skipped. `UsbDevice::Init()` reads and clears the flag: once
+only, so a crash or power cut as the drive starts the Groovebox next
+time. Seeing it, `main()` runs `RunUsbDisk()` straight after the card's
+mounted -- before the Ui and the audio, which this start never runs.
+
+### The drive (`src/usb_device.cpp`)
+
+libDaisy's `UsbHandle` is CDC (or CDC with MIDI descriptors swapped in)
+and carries one function, so the Pod registers its own class with ST's
+USB device core and serves one of two configurations: the Groovebox's
+(*USB audio*, *USB MIDI*) or the drive's -- interface 0, mass storage
+(SCSI, bulk-only), run by ST's MSC class code, which libDaisy ships but
+doesn't build (src/Makefile builds it, before the core include since
+that fixes the object list, with `MSC_MEDIA_PACKET` 4096). The drive has
+its own PID (0x5720, ST's mass-storage one; the Groovebox keeps the
+Daisy's 0x5740) and serial (the chip's ID plus D), so a computer never
+mixes the two up. The MSC handle, with its 4 KB buffer, is static: ST's
+`USBD_MSC_Init()` mallocs it inside the USB interrupt. Blocks go through
+a 4 KB AXI-SRAM buffer to the FatFs SD driver's own read/write (DMA,
+cache upkeep). libDaisy's `usbd_conf.h` allowed one interface index
+(fork 196747be: 8).
+
+The drive's work -- a 4 KB card access takes a few ms -- runs in a
+software interrupt at the lowest priority (the unused HDMI-CEC one,
+pended by the USB interrupt for each endpoint event), with the USB
+interrupt held off around its calls into the USB driver and let in for
+the card access. SysTick (14) still advances inside it.
+
+### Handing the card over and back
+
+`PerformanceStore::BeginUsbDisk()` notes main.bin's size and time and
+unmounts; `UsbDevice::StartDisk()` puts the drive on the bus. The screen
+says THE CARD IS ON USB, B2 Stop.
+
+The computer gives it back by ejecting, which the USB interrupt latches.
+macOS ejects with START STOP UNIT -- sometimes a plain stop (byte 4 = 00),
+sometimes with LoEj (02) -- and also sends the same stop when an idle
+disk sleeps (Energy settings, 10 minutes), and power-condition requests
+(byte 4's top half non-zero) to a lone drive. So: a power condition is
+never a stop; a stop counts within 5 minutes of a read or write (an
+unmount writes the FAT's clean flag; a sleep follows 10 idle minutes);
+LoEj always counts. So do B2 (Stop) and the device staying unconfigured
+for 1.5 s (the cable out -- a computer resets a new drive now and then,
+unconfiguring it for a moment).
+
+`EndUsbDisk()` mounts afresh and compares main.bin; the screen says NEW
+FIRMWARE: INSTALLING or RESTARTING, and the Pod resets -- the bootloader
+installs a new main.bin as it restarts (about 30 s).
+
+### What didn't work
+
+The drive first sat beside audio and MIDI in one device, the card handed
+over while the Groovebox played. Drive traffic during two-way USB audio
+stopped the computer's audio reaching the Pod for good (the computer
+stopped sending: CoreAudio runs both directions of a device in one
+cycle). Switching identity on the fly instead -- the device off the bus
+and back as the other -- left the screen's I2C timing out after about one
+switch in three (main loop running at half speed, screen at a redraw a
+second and a half; not the drive's software interrupt, not malloc); the
+cause wasn't found. A restart starts every peripheral afresh.
+
+### Testing
+
+On the Pod with a Mac: five cycles in a row (Start, Restart, a 1.2 MB
+read and 1 MB and 4 MB writes, all identical; eject) with no hang, the
+card mounted about 5 s after Restart and the Groovebox back about 5 s
+after the eject; a firmware update start to finish over the cable;
+earlier, ejects after a copy and with none, and a card left mounted
+15½ minutes through the Mac's disk sleep. The host renderer has a
+stand-in (`host_usb.cpp`). Mac tools for all of it: `tools/usbtest`.
+
+## USB audio: a sound card both ways
+
+"PZD Groovebox" is a USB Audio Class 1 sound card beside MIDI
+(`src/usb_device.cpp`): stereo, 48 kHz, 24-bit, each way. The
+configuration: 0 audio control (the mix, a synthesizer input terminal,
+to a USB streaming output terminal; a USB streaming input to a line
+output); 1 audio to the computer, isochronous IN 0x83, asynchronous; 2
+audio from it, isochronous OUT 0x03, adaptive -- no feedback endpoint
+(an asynchronous one would need one, polled only every few frames); 3
+MIDI. Each streaming interface's alternate 1 runs it, 0 stops it. One
+sample rate, so a SET_CUR is taken and ignored. The Ninety-Days
+DaisyPodUsbAudio project (MIT; the same Pod) does the same, and its
+docs/PITFALLS.md was a help.
+
+### Priorities
+
+The USB interrupt is at the top, 0, and the audio callback's DMA
+lowered to 1: an isochronous packet must be in its endpoint before its
+1 ms frame, and the audio callback runs for most of a 1.33 ms block, so
+at the bottom the packets missed their frames. The USB interrupt's own
+work is a few microseconds. The 1 kHz control tick (TIM5), libDaisy's
+15, is raised to 14.
+
+### To the computer
+
+The audio callback hands each block, as it goes to the codec, to a
+1024-frame ring (`AudioWrite()`, ITCM). Each packet is queued as the
+last one is collected, for the next frame (queued at a frame's start it
+goes a frame late, and every other frame), and the start of each frame
+starts the chain. Packets carry 48 frames, 47 or 49 at most once every
+50 to hold the ring's fill: the computer reads the rate from the sizes,
+and a run of 49s (a backlog worked off) made macOS re-time its stream a
+second later, a jump in what it recorded. The computer takes the first
+few packets late at the stream's start: before it has collected any,
+the ring is re-centred; after, a missed packet's frames go back in.
+
+### From the computer
+
+Received packets go into a second ring; `AudioRead()` adds them into
+the audio callback's input samples, so they go wherever Audio In does.
+The computer sends at its own rate, so the reader adapts: 4-point
+Hermite interpolation at a speed between 0.998 and 1.002, steered by the
+fill (target a block and four packets), which then holds. A short run
+dry silences only the missing frames; it waits to fill again only once
+the computer stops.
+
+### Missed packets
+
+The HAL's incomplete-isochronous interrupts are off (GINTMSK) and each
+start of frame looks after both directions itself. IN: the HAL's
+handler cancels every isochronous IN endpoint still waiting, including
+one armed for the coming frame; here only a packet armed for the frame
+that ended (its parity, DIEPCTL bit 16, isn't the new frame's) is
+cancelled -- FIFO flushed, its endpoint-disabled flag cleared, since the
+HAL's own flush on that flag came after the next packet was in and
+silenced the stream. OUT: the HAL sets a global OUT NAK and disables the
+endpoint; here an endpoint still waiting on the frame that ended is just
+pointed at this one.
+
+### Testing
+
+Tools on the Mac (`tools/usbtest`): a CoreAudio IOProc recorder (counting
+frames against host time; ffmpeg's capture under-read at ~42 kHz) and a
+sine player. To the computer: a metronome's clicks exactly 600.0 ms apart
+from the first, a held organ note with no jumps, music by ear. Both ways,
+Bypass on: a 440 Hz tone played in and recorded back, 40 s with no
+glitch, the fill held at 180-250 frames, the reader's speed at 0.9997.
+
+## The computer editor
+
+`tools/editor/editor.html` (released as `PZD-Groovebox-Editor.html`) is
+one self-contained page for Chrome: Web MIDI with SysEx to the Groovebox,
+and getUserMedia for the scope. The Pod's side is `src/editor.cpp`; the
+protocol is documented in `src/editor.h`. The Pod describes its settings
+and the page builds itself from them, so a setting added to a table on
+the Pod appears in the editor with no change to the page.
+
+### The protocol
+
+SysEx `F0 7D 50 5A cmd ... F7` (7D, the non-commercial ID; "PZ"),
+numbers in 7-bit bytes, low first, text ASCII ending in 0. Settings:
+hello (version, count), describe (kind -- level, number, choice, switch
+-- steps, the lowest value, engine, page, name, choices), get, set; a
+value goes as 0..1000000 for a level, else its step from the lowest,
+with the text the Pod shows for it. The page reads with eight requests
+in flight (the Pod queues sixteen), so 894 settings take a few seconds.
+The MIDI tracks: track info, notes in chunks of twelve from a copy taken
+when the read starts (in SDRAM, so the chunks agree), and edits --
+add, delete, velocity, length, roll, move, pattern -- through the
+sequencer's own edit queue, the one the Pod's grid uses, a note found
+by its exact start. Grains: a 1000-slice overview of the recording and,
+while its tab is open, the voices' pointers about fifteen times a
+second.
+
+### Live both ways
+
+Every main-loop pass the Pod compares each setting's value with the one
+it last sent and sends what changed, and every ~20 passes a version
+hash of each track (of the shown track's notes too), sending a notice
+the page answers by reading the track again. The page sends "still
+here" every 2 s; after 75 s without it -- past Chrome's slowest
+background-tab timers -- the Pod stops watching, and the page, told so
+on its next heartbeat, reads everything again. The grid's playhead
+arrives with the track notices and the page moves it on between them at
+the speed they show.
+
+### Where things run
+
+Requests arrive in the control interrupt with the MIDI they came in
+with and wait in a queue; `Editor::Update()` in the main loop does
+everything else, where the Pod's own knobs set things, through the same
+calls: a Dexed patch byte only when it changes (each change updates the
+held voices), Global's switches through the functions the Pod's buttons
+call (`Ui::SetEngineEnabled()`, `SetLooperEnabled()`), a track pattern's
+arp read by peeking and only taken over to edit, as the Pod does. Nothing
+runs in the audio callback. The Pod's own settings (Global, the mixer,
+FX, the arps) are read through `EditorUi`, a friend of `Ui`.
+
+### Memory
+
+The settings tables are lambdas; built as C++17 (`editor.o` only, in the
+Makefile) they're constant and stay in flash -- as C++14 they were
+initialised at start-up and cost 8 KB of SRAM. The last value sent for
+each setting, the notes copy and the Grains overview are in SDRAM.
+
+### Chrome
+
+A Web MIDI port Chrome opened before the Groovebox last re-enumerated
+(USB disk, a firmware install) stays listed as connected but sends into
+nothing; only quitting Chrome clears it, which the page says when the
+Groovebox doesn't answer. The scope opens the "PZD Groovebox" input
+with echo cancellation, noise suppression and automatic gain off, and
+draws from an AnalyserNode with nothing after it. Pictures are drawn at
+the screen's pixel density into tables with fixed columns: in an
+auto-sized table a Retina canvas widened its own column every redraw.
+Sliders take the scroll wheel only once clicked, so scrolling the page
+past them leaves them alone.
+
+### Testing
+
+Natively (the host renderer's `Ui` and engines with `editor.cpp`): every
+setting set to an end, read back, restored, and nothing else moved but
+the controls that are one (a mixer channel and its engine's Mix level,
+the Dexed bus); the grid edits against the real sequencer. The page in
+headless Chrome against a stand-in Groovebox built from the same code,
+driven over the DevTools protocol: every edit, the sliders, zoom, the
+pictures at Retina density; the scope on the real Groovebox's USB audio.

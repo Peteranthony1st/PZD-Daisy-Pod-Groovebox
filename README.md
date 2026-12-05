@@ -56,7 +56,8 @@ Manual](docs/user-manual.pdf)** then covers every page, with every screen
 exactly as the Groovebox draws it. Both are also on the root of the SD card
 template. Building the case? The **[Enclosure Build
 Guide](docs/enclosure-build-guide.pdf)** covers printing it and putting it
-together.
+together. Plugged into a computer, the **[Computer editor](#computer-editor)**
+shows every setting and the MIDI tracks' grids on a big screen, live.
 
 ## Engines
 
@@ -317,6 +318,74 @@ Live export and Song export capture it. The
 chosen effect and each effect's K2 setting save with the Performance;
 Latch is always off after a load.
 
+## Computer editor
+
+<p align="center">
+  <img width="49%" alt="Editor: a MIDI track's piano roll" src="images/editor-grid.jpg" />
+  <img width="49%" alt="Editor: a drum track's grid" src="images/editor-drums.jpg" />
+</p>
+<p align="center">
+  <img width="49%" alt="Editor: Dexed, with its algorithm and envelopes" src="images/editor-dexed.jpg" />
+  <img width="49%" alt="Editor: Dexed's six operators side by side" src="images/editor-operators.jpg" />
+</p>
+<p align="center">
+  <img width="32%" alt="Editor: the Supersaw" src="images/editor-supersaw.jpg" />
+  <img width="32%" alt="Editor: the mixer" src="images/editor-mixer.jpg" />
+  <img width="32%" alt="Editor: Global" src="images/editor-global.jpg" />
+</p>
+
+**PZD-Groovebox-Editor.html** (a download on each release, and on the
+root of the SD card template) shows every setting of the Groovebox on a
+computer's screen, and its MIDI tracks as big grids to put notes in.
+Connect the Groovebox by USB (USB disk off), open the file in **Chrome**
+and allow MIDI access. It reads everything from the Groovebox in a few
+seconds, and from then on it's live both ways: move something in the
+editor and the Groovebox changes; turn a knob or record on the
+Groovebox and the editor follows. Nothing is installed and nothing goes
+online: it's one page, talking to the Groovebox over the cable.
+
+- **Grid** — each MIDI track's current pattern: a piano roll of every
+  note, or on an SMPDR track its 24 pads. Click to add a note (you hear
+  it), click one to delete it, drag it to move it, drag its right edge
+  for its length, right-click it for a roll (×2 … ×8), and drag in the
+  velocity strip below. Click a key on the left to hear it. Zoom with
+  **− / Fit / +**, a pinch or Cmd+scroll (time) and Option+scroll (row
+  height). Over the grid: the eight tracks (as Home's boxes), the
+  patterns A–H (switched as the Groovebox switches them), and the
+  track's engine, length, quantise, swing and transpose. A playhead
+  follows the track as it plays.
+- **An engine per tab** — Grains, Dexed A and B, Ensemble, Organ,
+  Supersaw, SMPVO and SMPDR, every setting their pages have, each tab
+  headed by the engine's on/off, MIDI channel and level. Envelopes,
+  filters and LFOs are drawn as you set them. Dexed shows its algorithm
+  (carriers filled, a switched-off operator dotted) and its six
+  operators side by side with their envelopes, as a DX7 editor lays them
+  out. Grains shows its recording large, with Position, Spray, a grain's
+  length and the Loop range over it (Position and the Loop drag right on
+  the waveform), and every playing voice's pointer moving across it.
+- **Global** — the looper and every engine on/off, tempo, bars,
+  metronome, clock, speed, Bypass, each engine's MIDI channel, the
+  pedal, the Dexed split and the screen saver.
+- **Mixer** — all 14 channels as strips: a fader, pan, and the reverb
+  and delay sends.
+- **FX** — the master filter, the reverb, the delay, Bypass's sends, and
+  the sidechain with each channel's amount.
+- **Arp** — every engine's arpeggiator and each track's (its current
+  pattern's), side by side.
+- **Scope** — click the box in the header: the Groovebox's sound as it
+  arrives over USB audio (Chrome asks to use it once), drawn as the
+  Pod's scopes draw it, with its level.
+
+Sliders work as a synth editor's: drag from where they are (they never
+jump), **Shift** for fine, and once clicked the scroll wheel and arrow
+keys move them a step; **double-click** a value to type one (a level as
+a percentage). The editor changes the Groovebox's settings directly, so
+saving is as always: a Performance on the Groovebox keeps them.
+
+Saving and loading, the card, export and USB disk stay on the Groovebox.
+If the Groovebox restarts (USB disk, new firmware) while Chrome is open,
+quit Chrome (Cmd+Q) and open the editor again.
+
 ## Hardware
 
 - **[Daisy Pod](https://daisy.audio/products/pod)** — two knobs, two
@@ -329,8 +398,17 @@ Latch is always off after a load.
 - **MIDI IN** (optional) — the Pod's built-in jack: plays every engine,
   records into the MIDI tracks, follows MIDI clock, and lets a
   controller's knobs turn the Groovebox's settings.
-- **Micro SD card**, FAT32. A hand-wired socket with no card-detect pin
-  — power off before swapping cards. See `sdcard-template.zip`
+- **USB** — the Daisy Seed's own micro-USB port, the one that powers it:
+  plugged into a computer, the Groovebox shows up as **PZD Groovebox**
+  (no driver needed): a MIDI device and a sound card, in and out — see
+  **USB MIDI** and **USB audio** below — and the **Computer editor**
+  works over it. Restarted for it, it's instead a USB drive for its SD
+  card (**USB disk**, `Global:USB`, below).
+- **Micro SD card**, FAT32. A hand-wired socket with no card-detect pin:
+  a card taken out shows as **No SD card** once something reads it, and
+  one put back is picked up by **Retry** on that page (or by going from
+  Home into Global) — no restart, nothing unsaved lost. If it isn't, a
+  short code under No SD card says why. See `sdcard-template.zip`
   (attached to each release) for a ready-made folder set to
   copy onto a fresh card (most folders are created automatically as you
   use each feature; the Import staging folders aren't, so the template
@@ -431,8 +509,8 @@ triple-click (or CC 123) clears them too.
 
 **MIDI clock** — with `Global:Tempo`'s Clock on **Ext** (a B2 tap, shown
 beside B2's square; saved to the card straight away, `CLOCK.DAT`), the
-Groovebox follows whatever sends MIDI clock into MIDI IN: a DAW, another
-groovebox or a drum machine. On **Int**, the setting a new card starts with, it
+Groovebox follows whatever sends MIDI clock into MIDI IN or over USB: a
+DAW, another groovebox or a drum machine. On **Int**, the setting a new card starts with, it
 ignores incoming clock and keeps its own tempo.
 
 - **Tempo** — while no audio track holds a recording, the tempo is the
@@ -451,6 +529,35 @@ ignores incoming clock and keeps its own tempo.
   **EXT CLOCK** while clock arrives, **EXT STOP** after a Stop, and
   **NO CLOCK** while nothing is sending. **LOCKED** under it means audio
   is recorded.
+
+**USB MIDI** — connected to a computer by the Seed's micro-USB, the
+Groovebox shows up as a MIDI device, **PZD Groovebox**, in and out.
+
+- **In** — what the computer sends plays exactly as MIDI IN does: notes,
+  CC (the standard map and Learn below), the sustain pedal, pitch bend,
+  and MIDI clock.
+- **Clock out** — with the Clock on **Int**, the Groovebox sends its
+  tempo: **Start** when the loop starts (from bar 1), 24 clocks a beat,
+  **Stop** when it stops, so a DAW or a controller's arpeggiator follows
+  it. On **Ext** it sends no clock.
+- **MIDI tracks out** — each MIDI track's notes as you hear them (after
+  its arp), on its engine's MIDI channel (an engine on Omni sends on
+  channel 1): record a sequence into a DAW, or play another synth from
+  it.
+- **Thru** — what arrives at MIDI IN (notes, CC, pitch bend, aftertouch,
+  program changes) goes on to the computer, so a controller plugged into
+  the Pod reaches the DAW too. Clock from MIDI IN isn't passed on.
+
+**USB audio** — over the same cable the Groovebox is a sound card,
+**PZD Groovebox**, stereo at 48 kHz, 24-bit, both ways. Pick it as the
+computer's sound input or output, or in a DAW.
+
+- **To the computer** — the mix exactly as the headphones get it: record
+  the Groovebox into a DAW. The headphones and Audio Out carry on as
+  always.
+- **From the computer** — what the computer plays arrives as if plugged
+  into Audio In, alongside it: heard with Bypass on, recorded by the
+  audio tracks, captured by Grains.
 
 **MIDI CC** — a controller's knobs turn the Groovebox's own settings,
 picking up the value as the Pod's knobs do. A CC reaches the engines the
@@ -633,6 +740,23 @@ choice of Sampler or Grains captures; **SMPIMP** (Sampler imports) to
 Voice → Sounds/Multi or Drum → Kits/Breaks. Same browse controls as the Preset pages: K1
 scrolls the grid and folders, B2 opens; in a file list K2 scrolls, B1
 backs out (hold = Duplicate) and holding B2 for 1.5 s deletes.
+
+**USB disk** (`Global:USB`, after SD Mgmt) — the card as a drive on a
+computer, over the USB cable: no taking it out. Connected, tap **B2
+(Start)**, then **B2 (Restart)** to confirm (**B1 (No)** to back out):
+the Pod restarts as a USB drive, and a few seconds later the card
+appears on the computer as `PZD`. Copy samples onto it, back up
+Performances, put new firmware on. As a drive the Pod does nothing
+else — no sound, no USB MIDI or audio — so **save first**: the restart
+loses anything unsaved.
+
+Eject the card on the computer and the Pod restarts as the Groovebox by
+itself, in about five seconds (**B2 (Stop)** on its screen, or unplugging
+the cable, does too — eject first, or a copy may be left unfinished). If
+a new `main.bin` was copied on, its screen says **NEW FIRMWARE —
+INSTALLING** and the bootloader installs it as it restarts (about 30
+seconds; the screen stays still). A card left mounted and asleep on the
+computer stays the computer's.
 
 **Sample library on the card** — SampleSynth content lives in numbered
 folders of up to 32 items under `SAMPLES/`: `SOUNDS1`, `CAPTURED1`,
@@ -879,6 +1003,8 @@ capture in progress.
 | Global: Snap | Saving: Overwrite/Save New | Open: scroll snapshots | Save / Back | Open / Load (tap loads, stays in list) / Hold 800ms = confirm Save |
 | Global: Perf | Saving: Overwrite/Save New | Loading: scroll New + PERF list | Save / Back | Load (tap loads, stays in list) / Hold 800ms = confirm Save |
 | Global: SD Mgmt | Scroll (category grid, folder lists) | Scroll (file list) | Back, Hold = Duplicate | Open, Hold 1500ms = Delete (file list) |
+| Global: USB | — | — | No (back out) | Start, then Restart: the Pod as a USB drive |
+| USB disk (the drive) | — | — | — | Stop: restart as the Groovebox |
 | Global: Export | Audio Loop / Audio+MIDI Loop / Song | Loops (Audio+MIDI Loop, 1–8) | Tap = Export, native 48kHz ("Studio"); while running = stop | Tap = Export, 44.1kHz for MicroDexed ("CD"); while running = stop |
 | Global: Display | Screen saver time (Off, 1–30 min) | — | Sleep now | Save the time as power-up default |
 | Global: MIDI | Pick an engine (Grains, DXD-A, DXD-B, Ensemble, Organ, Supersaw, SMPVO, SMPDR) | That engine's MIDI channel (Omni, 1-16) | Sus-Pedal: Norm/Rev toggle (saved immediately) | Tap = MIDI Learn on, Hold 800ms = Save every channel as power-on default |
@@ -1246,7 +1372,10 @@ normal power-on, no button-holding, just a slightly longer boot.
 **Flashing the looper firmware itself** (every time, including that very
 first time right after the bootloader install above):
 
-- **Easiest — SD card**: copy `main.bin` (from
+- **Over USB** (once this firmware is on): `Global:USB` → B2 (Start) →
+  B2 (Restart), copy `main.bin` onto the `PZD` drive, eject it: the Pod
+  installs it as it restarts.
+- **SD card**: copy `main.bin` (from
   [Releases](../../releases), or your own `src/build/main.bin`) onto the
   root of a FAT32 SD card, insert it into the Pod, and power-cycle. The
   bootloader notices any `.bin` file on the card and flashes it

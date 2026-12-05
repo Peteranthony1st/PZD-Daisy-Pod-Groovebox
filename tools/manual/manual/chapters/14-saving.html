@@ -56,6 +56,19 @@ turn 7</pre></figure>
   </div>
 </div>
 
+<h2>The card on a computer: USB disk</h2>
+<div class="side">
+  <figure><pre class="shot" id="g-usb">wait 2000
+hold enc 1200
+turn 8
+tap b2</pre><figcaption>Start pressed: the question</figcaption></figure>
+  <div>
+  <p><code>Global:USB</code>, after SD Mgmt, puts the card on a computer over the USB cable, so it needn't come out. With the Groovebox connected, press <strong>B2 (Start)</strong>, then <strong>B2 (Restart)</strong> to confirm, or <strong>B1 (No)</strong> to back out. The Pod restarts as a USB drive and a few seconds later the card appears on the computer as <code>PZD</code>. Copy samples onto it, back up Performances, put new firmware on.</p>
+  <p>As a drive the Pod does nothing else: no sound, no USB MIDI or audio. <strong>Save first</strong>, since the restart loses anything unsaved.</p>
+  </div>
+</div>
+<p>Eject the card on the computer and the Pod restarts as the Groovebox by itself, in about five seconds. <strong>B2 (Stop)</strong> on its screen does the same, and so does unplugging the cable, but eject first, or a copy may be left unfinished. If a new <code>main.bin</code> was copied on, the screen says <strong>NEW FIRMWARE: INSTALLING</strong> and the bootloader installs it as the Pod restarts, about 30 seconds with the screen standing still. A card left mounted goes on being the computer's, even asleep.</p>
+
 <h2>The card's folders</h2>
 <table>
   <tr><th>Folder</th><th>Holds</th></tr>

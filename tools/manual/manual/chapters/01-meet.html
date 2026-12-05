@@ -27,7 +27,7 @@
   <tr><td>MIDI In</td><td>A 3.5 mm TRS MIDI input, Type A.</td></tr>
   <tr><td>Audio In, Audio Out</td><td>Stereo line input and output, on 3.5 mm jacks.</td></tr>
   <tr><td>Headphones</td><td>The headphone output.</td></tr>
-  <tr><td>USB</td><td>Power. MIDI doesn't come in over USB.</td></tr>
+  <tr><td>USB</td><td>Power, and a computer: the Groovebox shows up as <strong>PZD Groovebox</strong>, a MIDI device and a sound card (Chapter 15); restarted for it, a drive for its card instead (Chapter 14).</td></tr>
   <tr><td>SD card</td><td>A micro SD card, FAT32, for everything you save.</td></tr>
 </table>
 
@@ -41,10 +41,11 @@
 
 <h2>The card and the firmware</h2>
 <p>The SD card holds your performances, snapshots, presets, samples and exports. Start with the card template, <code>sdcard-template.zip</code>, attached to each release: unzip it onto the root of a FAT32 micro SD card. It holds the demo song, starter sounds and the folders the Groovebox saves into.</p>
-<div class="tip"><strong>Switch off first.</strong> Always switch off before taking the card out or putting it in.</div>
+<div class="tip"><strong>Swapping the card.</strong> You can take the card out while the Groovebox is on, but not while it's saving. The card pages then show <code>No SD card</code>. Put it back, press <strong>Retry</strong> on that page (or go from Home into Global), and it's in use again, with nothing unsaved lost. New firmware still installs only when you switch on.</div>
 
 <h3>Installing new firmware</h3>
 <p>Copy <code>main.bin</code> from the release onto the root of the card, put the card in, and switch on with a steady power supply. The Groovebox finds the file and installs it by itself.</p>
+<p>Once this firmware is on, the card needn't come out: on <code>Global:USB</code> press B2 (Start) and B2 (Restart), copy <code>main.bin</code> onto the <code>PZD</code> drive and eject it. The Pod installs it as it restarts (Chapter 14).</p>
 
 <h3>The first time: the bootloader</h3>
 <p>The firmware starts through a small bootloader, which a Pod needs once. Any Pod that has run this firmware from v1.6.0 onward already has it. Otherwise:</p>

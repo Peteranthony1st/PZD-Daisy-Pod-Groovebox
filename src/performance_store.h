@@ -49,6 +49,17 @@ bool IsCardPresent();
 // Ui::HandleEncoder()'s Home->Global transition) rather than waiting for
 // a Save/Load/Export call to fail against a stale mount.
 void Remount();
+// USB disk (Global:USB, usb_device.h): BeginUsbDisk() closes the
+// card for the computer (false: no card to give); until EndUsbDisk(),
+// IsCardPresent() is false and Remount() does nothing. EndUsbDisk() mounts
+// it again and says whether main.bin changed meanwhile (new firmware to
+// restart into).
+bool BeginUsbDisk();
+bool EndUsbDisk();
+bool InUsbDisk();
+// Why the last Remount() failed ("mnt:<FatFs code> sd:<HAL SD error>"),
+// for the No SD card pages; empty while the card is mounted.
+const char* GetMountError();
 
 // Short diagnostic for the most recent Save()/Load() failure -- a step
 // tag plus the FatFS FRESULT code ("hdr:3", "aud0:5", ...), e.g. for

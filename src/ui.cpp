@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "usb_device.h"
 #include "itcm.h"
 #include <utility>
 #include "profiler.h"
@@ -514,6 +515,93 @@ void Ui::DrawDisplayPage()
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Sleep now", "", "", "Default");
 }
 
+// Global:USB: B2 asks, then restarts the Pod as a USB drive for the card
+// (main.cpp's RunUsbDisk()) -- it comes back as the Groovebox when the
+// drive's ejected. A restart, not a switch on the fly: taking the USB
+// device off the bus and back while everything ran left the screen's I2C
+// timing out now and then, and a restart starts every peripheral afresh.
+void Ui::UsbDiskB2()
+{
+    usb_disk_status_[0] = '\0';
+    if(usb_confirm_)
+    {
+        UsbDevice::RestartIntoDisk();
+        return;
+    }
+    if(live_open_)
+        snprintf(usb_disk_status_, sizeof(usb_disk_status_), "STOP THE EXPORT FIRST");
+    else if(!UsbDevice::Connected())
+        snprintf(usb_disk_status_, sizeof(usb_disk_status_), "NO COMPUTER CONNECTED");
+    else if(!PerformanceStore::IsCardPresent())
+        snprintf(usb_disk_status_, sizeof(usb_disk_status_), "NO SD CARD");
+    else
+        usb_confirm_ = true;
+}
+
+void Ui::UsbDiskB1()
+{
+    usb_confirm_ = false;
+}
+
+void Ui::DrawUsbDiskPage()
+{
+    disp_->SetCursor(0, 0);
+    WriteUpper("Global:USB");
+    DrawBeatIndicator(disp_->Width() - 41, 0, 3);
+    disp_->DrawLine(0, 9, disp_->Width() - 1, 9, true);
+
+    const char* big;
+    const char* hint;
+    const char* hint2;
+    if(usb_confirm_)
+    {
+        big   = "USB DISK?";
+        hint  = "RESTARTS AS A USB DRIVE";
+        hint2 = "SAVE FIRST: UNSAVED IS LOST";
+    }
+    else
+    {
+        big   = "USB DISK";
+        hint  = UsbDevice::Connected() ? "THE CARD AS A USB DRIVE" : "CONNECT A COMPUTER BY USB";
+        hint2 = "FOR FILES AND NEW FIRMWARE";
+    }
+    disp_->SetCursor((disp_->Width() - (int)strlen(big) * 6) / 2, 18);
+    disp_->WriteString(big, Font_6x8, true);
+    const char* l1 = usb_disk_status_[0] != '\0' ? usb_disk_status_ : hint;
+    TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(l1)) / 2, 34, l1, true);
+    TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(hint2)) / 2, 41, hint2, true);
+
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, usb_confirm_ ? "No" : "", "", "",
+                   usb_confirm_ ? "Restart" : "Start");
+}
+
+// The screen while the Pod is a USB drive (main.cpp's RunUsbDisk()), and
+// as it restarts out of it. Drawn straight to the display: the Ui isn't
+// running then.
+void Ui::DrawUsbDiskMode(daisy::OneBitGraphicsDisplay* d, const char* big, const char* line1,
+                         const char* line2, const char* b2)
+{
+    d->Fill(false);
+    d->SetCursor(0, 0);
+    d->WriteString("USB DISK", Font_6x8, true);
+    d->DrawLine(0, 9, d->Width() - 1, 9, true);
+    d->SetCursor((d->Width() - (int)strlen(big) * 6) / 2, 18);
+    d->WriteString(big, Font_6x8, true);
+    TomThumbDrawText(d, (d->Width() - TomThumbAdvanceWidth(line1)) / 2, 34, line1, true);
+    TomThumbDrawText(d, (d->Width() - TomThumbAdvanceWidth(line2)) / 2, 41, line2, true);
+    // The footer, as DrawControlRow() draws it: B2's square and what it does.
+    if(b2[0] != '\0')
+    {
+        d->DrawLine(0, kFooterDividerY, d->Width() - 1, kFooterDividerY, true);
+        d->DrawLine(0, kFooterInterRowDividerY, d->Width() - 1, kFooterInterRowDividerY, true);
+        const int cx = d->Width() / 2, cy = kFooterRow2Y + 2;
+        d->DrawRect(cx - 2, cy - 2, cx + 2, cy + 2, true, false);
+        TomThumbDrawText(d, d->Width() - 1 - TomThumbAdvanceWidth(b2), kFooterRow2Y + 5, b2, true);
+    }
+    d->Update();
+}
+
 // --- Input handling ------------------------------------------------------
 
 void Ui::HandleEncoder(const UiControlEvents& events)
@@ -585,6 +673,8 @@ void Ui::HandleEncoder(const UiControlEvents& events)
                 // Its Ensemble box is the Ensemble's own folder.
                 SelectEnsembleEngine(0);
             }
+            if(new_page != global_page_)
+                usb_confirm_ = false; // Global:USB's question doesn't follow you
             global_page_    = new_page;
             save_load_mode_ = SaveLoadMode::Idle; // leaving/entering any page resets this
         }
@@ -1167,6 +1257,11 @@ void Ui::HandleButton2(const UiControlEvents& events)
                 TriggerSdMgmtDelete();
             button2_long_fired_ = false;
         }
+    }
+    else if(screen_ == Screen::Global && global_page_ == GlobalPage::UsbDisk)
+    {
+        if(events.btn2_released)
+            UsbDiskB2();
     }
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::Display)
     {
@@ -2231,64 +2326,23 @@ void Ui::OnButton1Short()
                     TriggerExport();
             }
             else if(global_page_ == GlobalPage::Granular)
-            {
-                granular_enabled_ = !granular_enabled_;
-                // Force-release any voice this engine's own NoteOn/
-                // NoteOff dispatch left held (MIDI dispatch updates
-                // held-note state regardless of this toggle -- only
-                // Process() itself is gated by it, see AudioCallback())
-                // on every flip, not just disabling -- a stale held
-                // note from before an OFF->ON flip would otherwise
-                // start sounding again the instant Process() resumes,
-                // with no NoteOn of its own to explain it. Same real
-                // need as CC 123/120 (see AllNotesOff()'s own comment),
-                // just reachable without depending on the MIDI
-                // controller sending that message at all.
-                if(granular_)
-                    granular_->AllNotesOff();
-            }
-            else if(global_page_ == GlobalPage::Dexed || global_page_ == GlobalPage::DexedB)
-            {
-                int  engine = global_page_ == GlobalPage::DexedB ? 1 : 0;
-                bool& on    = engine == 1 ? dexed_b_enabled_ : dexed_enabled_;
-                on          = !on;
-                if(dexed_engines_[engine])
-                    dexed_engines_[engine]->AllNotesOff();
-                // The engine already running keeps its voices; the one
-                // just switched on gets what's left of the pair's 24.
-                if(on)
-                    ApplyDexedVoiceCeiling(1 - engine);
-            }
+                SetEngineEnabled(MidiSequencer::kGrains, !EngineEnabled(MidiSequencer::kGrains));
+            else if(global_page_ == GlobalPage::Dexed)
+                SetEngineEnabled(MidiSequencer::kDexedA, !EngineEnabled(MidiSequencer::kDexedA));
+            else if(global_page_ == GlobalPage::DexedB)
+                SetEngineEnabled(MidiSequencer::kDexedB, !EngineEnabled(MidiSequencer::kDexedB));
             else if(global_page_ == GlobalPage::Ensemble)
-            {
-                ensemble_enabled_ = !ensemble_enabled_;
-                if(ensemble_engines_[0])
-                    ensemble_engines_[0]->AllNotesOff();
-            }
+                SetEngineEnabled(MidiSequencer::kEnsemble, !EngineEnabled(MidiSequencer::kEnsemble));
             else if(global_page_ == GlobalPage::Organ)
-            {
-                organ_enabled_ = !organ_enabled_;
-                if(ensemble_engines_[1])
-                    ensemble_engines_[1]->AllNotesOff();
-            }
+                SetEngineEnabled(MidiSequencer::kOrgan, !EngineEnabled(MidiSequencer::kOrgan));
             else if(global_page_ == GlobalPage::Supersaw)
-            {
-                supersaw_enabled_ = !supersaw_enabled_;
-                if(supersaw_)
-                    supersaw_->AllNotesOff();
-            }
+                SetEngineEnabled(MidiSequencer::kSupersaw, !EngineEnabled(MidiSequencer::kSupersaw));
             else if(global_page_ == GlobalPage::SampleSynthVoice)
-            {
-                sample_synth_voice_enabled_ = !sample_synth_voice_enabled_;
-                if(sample_synth_engines_[0])
-                    sample_synth_engines_[0]->AllNotesOff();
-            }
+                SetEngineEnabled(MidiSequencer::kSmpvo, !EngineEnabled(MidiSequencer::kSmpvo));
             else if(global_page_ == GlobalPage::SampleSynthDrum)
-            {
-                sample_synth_drum_enabled_ = !sample_synth_drum_enabled_;
-                if(sample_synth_engines_[1])
-                    sample_synth_engines_[1]->AllNotesOff();
-            }
+                SetEngineEnabled(MidiSequencer::kSmpdr, !EngineEnabled(MidiSequencer::kSmpdr));
+            else if(global_page_ == GlobalPage::UsbDisk)
+                UsbDiskB1();
             else if(global_page_ == GlobalPage::Display)
             {
                 // Sleep now (on the release, so it doesn't wake straight back up).
@@ -2296,37 +2350,7 @@ void Ui::OnButton1Short()
                 saver_touch_ms_ = System::GetNow();
             }
             else if(global_page_ == GlobalPage::Looper)
-            {
-                looper_enabled_ = !looper_enabled_;
-                // Switching off resets the shared tempo clock's own
-                // phase (bar/beat position, count-in state, click
-                // envelope) back to bar 1 beat 1 -- see ResetPhase()'s
-                // own doc comment. AudioCallback() also stops advancing
-                // it at all while disabled (see IsLooperEnabled() there),
-                // so this is what makes "off" actually mean "reset and
-                // ready to resume cleanly", not just frozen wherever it
-                // happened to be.
-                //
-                // Every layer's own play_pos_ needs the exact same
-                // treatment -- AudioCallback() skips LooperLayer::Process()
-                // entirely while disabled, so a layer mid-loop simply
-                // freezes at whatever sample it was on, not sample 0. Left
-                // alone, re-enabling would resume playback from that
-                // frozen (often mid-loop) position while the tempo clock
-                // above restarts from bar 1 -- audibly and visually out of
-                // sync with each other, exactly the real report that
-                // prompted this ("counter is not synced" after
-                // re-enabling). Resetting both together at disable time is
-                // what actually makes "off" mean "stopped", not just
-                // "paused mid-loop".
-                if(!looper_enabled_)
-                {
-                    if(tempo_)
-                        tempo_->ResetPhase();
-                    for(int i = 0; i < num_layers_; i++)
-                        layers_[i].SetPlayPosRaw(0.f);
-                }
-            }
+                SetLooperEnabled(!looper_enabled_);
             else if(global_page_ == GlobalPage::SdMgmt && sd_mgmt_in_folder_)
             {
                 // Back up one level: items -> bank list -> (CAPT only)
@@ -2955,6 +2979,7 @@ Ui::KnobContext Ui::CurrentKnobContext() const
                 case GlobalPage::Sends: return KnobContext::GlobalSends;
                 case GlobalPage::Duck: return KnobContext::GlobalLooper; // entry point only
                 case GlobalPage::SdMgmt: return KnobContext::GlobalSdMgmt;
+                case GlobalPage::UsbDisk: return KnobContext::GlobalSdMgmt; // no knobs
                 case GlobalPage::Dexed:
                 case GlobalPage::DexedB: return KnobContext::GlobalDexed;
                 case GlobalPage::Ensemble:
@@ -3845,6 +3870,121 @@ bool Ui::KnobPickUp(float prev, float raw, float& stored_raw, bool& engaged)
     }
     stored_raw = raw;
     return true;
+}
+
+bool Ui::EngineEnabled(int engine) const
+{
+    switch(engine)
+    {
+        case MidiSequencer::kGrains: return granular_enabled_;
+        case MidiSequencer::kDexedA: return dexed_enabled_;
+        case MidiSequencer::kDexedB: return dexed_b_enabled_;
+        case MidiSequencer::kEnsemble: return ensemble_enabled_;
+        case MidiSequencer::kOrgan: return organ_enabled_;
+        case MidiSequencer::kSmpvo: return sample_synth_voice_enabled_;
+        case MidiSequencer::kSmpdr: return sample_synth_drum_enabled_;
+        case MidiSequencer::kSupersaw: return supersaw_enabled_;
+        default: return false;
+    }
+}
+
+void Ui::SetEngineEnabled(int engine, bool on)
+{
+    if(on == EngineEnabled(engine))
+        return;
+    // Force-release any voice this engine's own NoteOn/
+    // NoteOff dispatch left held (MIDI dispatch updates
+    // held-note state regardless of this toggle -- only
+    // Process() itself is gated by it, see AudioCallback())
+    // on every flip, not just disabling -- a stale held
+    // note from before an OFF->ON flip would otherwise
+    // start sounding again the instant Process() resumes,
+    // with no NoteOn of its own to explain it. Same real
+    // need as CC 123/120 (see AllNotesOff()'s own comment),
+    // just reachable without depending on the MIDI
+    // controller sending that message at all.
+    switch(engine)
+    {
+        case MidiSequencer::kGrains:
+            granular_enabled_ = on;
+            if(granular_)
+                granular_->AllNotesOff();
+            break;
+        case MidiSequencer::kDexedA:
+        case MidiSequencer::kDexedB:
+        {
+            const int e = engine == MidiSequencer::kDexedB ? 1 : 0;
+            (e == 1 ? dexed_b_enabled_ : dexed_enabled_) = on;
+            if(dexed_engines_[e])
+                dexed_engines_[e]->AllNotesOff();
+            // The engine already running keeps its voices; the one
+            // just switched on gets what's left of the pair's 24.
+            if(on)
+                ApplyDexedVoiceCeiling(1 - e);
+            break;
+        }
+        case MidiSequencer::kEnsemble:
+            ensemble_enabled_ = on;
+            if(ensemble_engines_[0])
+                ensemble_engines_[0]->AllNotesOff();
+            break;
+        case MidiSequencer::kOrgan:
+            organ_enabled_ = on;
+            if(ensemble_engines_[1])
+                ensemble_engines_[1]->AllNotesOff();
+            break;
+        case MidiSequencer::kSupersaw:
+            supersaw_enabled_ = on;
+            if(supersaw_)
+                supersaw_->AllNotesOff();
+            break;
+        case MidiSequencer::kSmpvo:
+            sample_synth_voice_enabled_ = on;
+            if(sample_synth_engines_[0])
+                sample_synth_engines_[0]->AllNotesOff();
+            break;
+        case MidiSequencer::kSmpdr:
+            sample_synth_drum_enabled_ = on;
+            if(sample_synth_engines_[1])
+                sample_synth_engines_[1]->AllNotesOff();
+            break;
+        default: break;
+    }
+}
+
+void Ui::SetLooperEnabled(bool on)
+{
+    if(on == looper_enabled_)
+        return;
+    looper_enabled_ = on;
+    // Switching off resets the shared tempo clock's own
+    // phase (bar/beat position, count-in state, click
+    // envelope) back to bar 1 beat 1 -- see ResetPhase()'s
+    // own doc comment. AudioCallback() also stops advancing
+    // it at all while disabled (see IsLooperEnabled() there),
+    // so this is what makes "off" actually mean "reset and
+    // ready to resume cleanly", not just frozen wherever it
+    // happened to be.
+    //
+    // Every layer's own play_pos_ needs the exact same
+    // treatment -- AudioCallback() skips LooperLayer::Process()
+    // entirely while disabled, so a layer mid-loop simply
+    // freezes at whatever sample it was on, not sample 0. Left
+    // alone, re-enabling would resume playback from that
+    // frozen (often mid-loop) position while the tempo clock
+    // above restarts from bar 1 -- audibly and visually out of
+    // sync with each other, exactly the real report that
+    // prompted this ("counter is not synced" after
+    // re-enabling). Resetting both together at disable time is
+    // what actually makes "off" mean "stopped", not just
+    // "paused mid-loop".
+    if(!looper_enabled_)
+    {
+        if(tempo_)
+            tempo_->ResetPhase();
+        for(int i = 0; i < num_layers_; i++)
+            layers_[i].SetPlayPosRaw(0.f);
+    }
 }
 
 void Ui::SetProjectSpeed01(float v)
@@ -8053,6 +8193,11 @@ void Ui::DrawGlobalScreen()
         DrawDisplayPage();
         return;
     }
+    if(global_page_ == GlobalPage::UsbDisk)
+    {
+        DrawUsbDiskPage();
+        return;
+    }
     if(global_page_ == GlobalPage::Looper)
     {
         // Click opens Home (the layer boxes), the Looper's own screen --
@@ -9572,6 +9717,8 @@ void Ui::RefreshSnapSlots()
     if(PerformanceStore::GetLastError()[0] != '\0')
         snprintf(snap_status_, sizeof(snap_status_), "Read fail:%s",
                   PerformanceStore::GetLastError());
+    else if(strncmp(snap_status_, "Read fail:", 10) == 0)
+        snap_status_[0] = '\0'; // read fine now (the card's back): drop the old failure
     if(snap_cursor_ >= snap_slot_count_)
         snap_cursor_ = snap_slot_count_ > 0 ? snap_slot_count_ - 1 : 0;
     snap_browse_slot_ = -1; // re-read whatever's highlighted
@@ -10003,6 +10150,10 @@ void Ui::DrawSnapScreen()
         int         x   = (disp_->Width() - 6 * (int)strlen(msg)) / 2;
         disp_->SetCursor(x < 0 ? 0 : x, 24);
         WriteUpper(msg);
+        // Why the last Retry failed (PerformanceStore::Remount()).
+        const char* why = PerformanceStore::GetMountError();
+        if(why[0] != '\0')
+            TomThumbDrawText(disp_, (disp_->Width() - TomThumbInkWidth(why)) / 2, 40, why, true);
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
         DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Retry", "", "", "");
         return;
@@ -10204,6 +10355,10 @@ void Ui::DrawFileScreen()
         int         x   = (disp_->Width() - 6 * (int)strlen(msg)) / 2;
         disp_->SetCursor(x < 0 ? 0 : x, 24);
         WriteUpper(msg);
+        // Why the last Retry failed (PerformanceStore::Remount()).
+        const char* why = PerformanceStore::GetMountError();
+        if(why[0] != '\0')
+            TomThumbDrawText(disp_, (disp_->Width() - TomThumbInkWidth(why)) / 2, 40, why, true);
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
         DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Retry", "", "", "");
         return;
@@ -10332,6 +10487,10 @@ void Ui::DrawSdMgmtScreen()
         int         x   = (disp_->Width() - 6 * (int)strlen(msg)) / 2;
         disp_->SetCursor(x < 0 ? 0 : x, 24);
         WriteUpper(msg);
+        // Why the last Retry failed (PerformanceStore::Remount()).
+        const char* why = PerformanceStore::GetMountError();
+        if(why[0] != '\0')
+            TomThumbDrawText(disp_, (disp_->Width() - TomThumbInkWidth(why)) / 2, 40, why, true);
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
         DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Retry", "", "", "");
         return;
@@ -14823,6 +14982,8 @@ void Ui::RefreshFileSlots()
     if(PerformanceStore::GetLastError()[0] != '\0')
         snprintf(file_status_, sizeof(file_status_), "Read fail:%s",
                   PerformanceStore::GetLastError());
+    else if(strncmp(file_status_, "Read fail:", 10) == 0)
+        file_status_[0] = '\0'; // read fine now (the card's back): drop the old failure
     if(file_cursor_ > file_slot_count_)
         file_cursor_ = file_slot_count_; // index 0 is "New"
     file_slots_dirty_ = false;

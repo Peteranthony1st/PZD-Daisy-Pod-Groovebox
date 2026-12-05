@@ -14,7 +14,7 @@ def sides_figure():
     for im,ms,x in [(L,Ls,xl),(R,Rs,xr)]:
         c.paste(im.crop((0,y0,im.width,y1)),(x,40),Image.fromarray((ms[y0:y1]*255).astype(np.uint8)))
     def dot(x,y): d.ellipse([x-11,y-11,x+11,y+11],fill=ink,outline=(255,255,255),width=3)
-    for txt,sub,tx,ty in [('USB','Power',xl+315,1120),('SD card','',xl+75,1380)]:
+    for txt,sub,tx,ty in [('USB','Power, MIDI, audio',xl+315,1120),('SD card','',xl+75,1380)]:
         y=ty-y0+40; d.line([(lab-60,y),(tx,y)],fill=ink,width=4); dot(tx,y)
         tw=d.textlength(txt,font=F); d.text((lab-80-tw,y-30),txt,font=F,fill=ink)
         if sub: tw=d.textlength(sub,font=Fs); d.text((lab-80-tw,y+24),sub,font=Fs,fill=(110,110,110))

@@ -18,7 +18,7 @@ hold enc 1200
 turn 4
 tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
   <div>
-  <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In from a DAW, another groovebox or a drum machine. The footer shows which beside B2's square, and the top right of the page names it. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
+  <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In, or over USB, from a DAW, another groovebox or a drum machine. The footer shows which beside B2's square, and the top right of the page names it. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
   <p>On Ext, while no audio track holds a recording, the tempo is the sender's, steady to within a few hundredths of a BPM, and K1 leaves it alone. <strong>Start</strong> goes to bar 1 with everything playing, <strong>Stop</strong> holds everything where it is, and <strong>Continue</strong> carries on from there, MIDI track chains and all. <strong>Song Position</strong> moves within the loop.</p>
   </div>
 </div>
@@ -30,6 +30,24 @@ tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
   <tr><td>EXT STOP</td><td>The sender stopped; everything waits where it is</td></tr>
   <tr><td>NO CLOCK</td><td>Nothing's sending clock</td></tr>
   <tr><td>LOCKED (under it)</td><td>Audio is recorded: on Ext, following Start, Stop and the beat with the recorded tempo</td></tr>
+</table>
+
+<h2>USB MIDI</h2>
+<p>Connect the Daisy Seed's micro-USB port, the one that powers the Groovebox, to a computer and it shows up as a MIDI device, <strong>PZD Groovebox</strong>, in and out, with no driver to install.</p>
+<table>
+  <tr><th>Direction</th><th>What goes</th></tr>
+  <tr><td>Into the Groovebox</td><td>Everything MIDI In takes: notes, CC (the standard numbers and Learn, below), the sustain pedal, pitch bend and MIDI clock.</td></tr>
+  <tr><td>Clock out</td><td>With the Clock on <strong>Int</strong>: <strong>Start</strong> when the loop starts (from bar 1), 24 clocks a beat, <strong>Stop</strong> when it stops. A DAW, or a controller's arpeggiator, follows the Groovebox. On Ext it sends no clock.</td></tr>
+  <tr><td>MIDI tracks out</td><td>Each MIDI track's notes as you hear them (after its arp), on its engine's MIDI channel; an engine on Omni sends on channel 1. Record a sequence into a DAW, or play another synth from it.</td></tr>
+  <tr><td>Thru</td><td>What arrives at MIDI In (notes, CC, pitch bend, aftertouch, program changes) goes on to the computer, so a controller plugged into the Pod reaches the DAW too. Clock from MIDI In isn't passed on.</td></tr>
+</table>
+
+<h2>USB audio</h2>
+<p>Over the same cable the Groovebox is a sound card, <strong>PZD Groovebox</strong>: stereo at 48 kHz, 24-bit, both ways. Pick it as the computer's sound input or output, or in a DAW.</p>
+<table>
+  <tr><th>Direction</th><th>What goes</th></tr>
+  <tr><td>To the computer</td><td>The mix exactly as the headphones get it, to record the Groovebox into a DAW. The headphones and Audio Out carry on as always.</td></tr>
+  <tr><td>From the computer</td><td>What the computer plays arrives as if plugged into Audio In, alongside it: heard with Bypass on, recorded by the audio tracks, captured by Grains.</td></tr>
 </table>
 
 <h2>A controller's knobs</h2>
@@ -90,9 +108,12 @@ tap b2</pre><figcaption>Learn on, nothing mapped yet</figcaption></figure>
   <tr><th>What happens</th><th>Try</th></tr>
   <tr><td>A note won't stop</td><td>Triple-click the encoder.</td></tr>
   <tr><td>No sound from a keyboard</td><td>Is the engine ENABLED on its Global page? Is the keyboard on the engine's channel (1 to start with)? Check Master Vol (K1 on Home), the engine's Mix level and the headphone wheel.</td></tr>
-  <tr><td>The keyboard does nothing</td><td>Check the cable is Type A and plugged into MIDI In. MIDI doesn't come in over USB.</td></tr>
+  <tr><td>The keyboard does nothing</td><td>Check the cable is Type A and plugged into MIDI In.</td></tr>
+  <tr><td>The computer doesn't see it</td><td>Use a USB data cable (some only charge), into the Daisy Seed's own micro-USB port.</td></tr>
+  <tr><td>The computer's audio isn't heard</td><td>Is the computer's sound output (or the DAW's) PZD Groovebox? Is Bypass on? It arrives as Audio In does.</td></tr>
+  <tr><td>The DAW doesn't follow the Groovebox</td><td>Is the Clock on <code>Int</code>? Is the DAW set to follow MIDI clock from the Groovebox's port? Clock starts with the loop, from bar 1.</td></tr>
   <tr><td>The screen is dark</td><td>The screen saver: touch any control to wake it. That first touch does nothing else.</td></tr>
-  <tr><td>"No SD card"</td><td>Switch off, push the card fully in, and switch on again.</td></tr>
+  <tr><td>"No SD card"</td><td>Push the card fully in and press Retry. Still no card? A short code under the message (such as <code>mnt:3</code>) says why; switch off and on to start the card afresh.</td></tr>
   <tr><td>Tempo or bars won't change</td><td>They're locked while an audio track holds audio (<code>LOCKED</code> on Global:Tempo). Clear the tracks first. While following MIDI clock, the tempo is the sender's.</td></tr>
   <tr><td>It doesn't follow the DAW</td><td>Is the Clock on <code>Ext</code> (tap B2 on Global:Tempo)? Does it say <code>NO CLOCK</code>? Then the DAW isn't sending clock to that MIDI output: switch on its MIDI clock sync for it.</td></tr>
   <tr><td>A controller knob does nothing</td><td>Is the controller on the engine's channel? The standard numbers act only on engines with that setting. Turn the knob through the value shown on the page: it picks up there.</td></tr>

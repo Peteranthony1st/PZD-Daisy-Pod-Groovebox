@@ -11,6 +11,12 @@
 #include <math.h>
 #include "per/sdmmc.h"
 #include "sys/fatfs.h"
+#include "ff_gen_drv.h"
+#include "util/sd_diskio.h"
+// FatFs's driver table (ff_gen_drv.c) and libDaisy's SD handle
+// (per/sdmmc.cpp), for Remount().
+extern "C" Disk_drvTypeDef disk;
+extern SD_HandleTypeDef    hsd1;
 
 using namespace daisy;
 
@@ -47,6 +53,12 @@ char last_error[24] = {};
 void SetError(const char* step, FRESULT fr)
 {
     snprintf(last_error, sizeof(last_error), "%s:%d", step, (int)fr);
+    // The socket has no card-detect pin: a card that stops answering
+    // (FR_DISK_ERR, FR_NOT_READY) has most likely been pulled out. Treat
+    // it as gone, so every card page shows No SD card with its Retry and
+    // nothing else tries the missing card in the meantime.
+    if(fr == FR_DISK_ERR || fr == FR_NOT_READY)
+        card_ready = false;
 }
 void ClearError()
 {
@@ -637,10 +649,96 @@ void Init()
     snd_migration_checked = false;
 }
 
+// USB disk (usb_device.h): the card is the computer's until EndUsbDisk().
+static bool usb_disk = false;
+// Why the last Remount() failed (see GetMountError()).
+static char mount_error[24] = {};
+
+const char* GetMountError()
+{
+    if(usb_disk)
+        return "USB disk on"; // the computer has the card (Global:USB)
+    return card_ready ? "" : mount_error;
+}
+
+// main.bin as it was when the computer got the card, to tell new firmware.
+static FILINFO usb_disk_fw;
+static bool    usb_disk_fw_found = false;
+
+bool BeginUsbDisk()
+{
+    if(usb_disk)
+        return true;
+    if(!card_ready)
+        Remount();
+    if(!card_ready)
+        return false;
+    usb_disk_fw_found = f_stat("main.bin", &usb_disk_fw) == FR_OK;
+    // Nothing of the card cached here survives the computer's writes:
+    // unmount (every file is closed by now), and a mount afterwards reads
+    // it all afresh.
+    f_mount(nullptr, fsi.GetSDPath(), 0);
+    card_ready = false;
+    usb_disk   = true;
+    return true;
+}
+
+bool EndUsbDisk()
+{
+    if(!usb_disk)
+        return false;
+    usb_disk = false;
+    Remount();
+    if(!card_ready)
+        return false;
+    FILINFO fw;
+    if(f_stat("main.bin", &fw) != FR_OK)
+        return false;
+    return !usb_disk_fw_found || fw.fsize != usb_disk_fw.fsize || fw.fdate != usb_disk_fw.fdate
+           || fw.ftime != usb_disk_fw.ftime;
+}
+
+bool InUsbDisk()
+{
+    return usb_disk;
+}
+
 void Remount()
 {
+    mount_error[0] = '\0';
+    if(usb_disk)
+    {
+        // The computer has the card: nothing here may touch it.
+        snprintf(mount_error, sizeof(mount_error), "USB disk on");
+        card_ready = false;
+        return;
+    }
     FATFS& fs = fsi.GetSDFileSystem();
     card_ready = f_mount(&fs, fsi.GetSDPath(), 1) == FR_OK;
+    if(!card_ready)
+    {
+        // A card put back in the slot needs the SD handshake again, but
+        // FatFs runs a drive's start-up only once (diskio.c's
+        // is_initialized), so it stayed "No SD card" until a power cycle.
+        // Switch the SD peripheral off (HAL_SD_DeInit(): handle State
+        // RESET) and reset it through the RCC: a card pulled mid-read
+        // leaves the SDMMC's internal DMA enabled, which DeInit doesn't
+        // clear, and the high-speed switch's own read then fails (HAL
+        // error 0x10000000) -- or the HAL waits forever for the card.
+        // Then clear that flag: the mount starts the card exactly as at
+        // power-on. A card that mounted above is left alone.
+        HAL_SD_DeInit(&hsd1);
+        __HAL_RCC_SDMMC1_FORCE_RESET();
+        __HAL_RCC_SDMMC1_RELEASE_RESET();
+        for(int i = 0; i < disk.nbr; i++)
+            if(disk.drv[i] == &SD_Driver)
+                disk.is_initialized[i] = 0;
+        const FRESULT fr = f_mount(&fs, fsi.GetSDPath(), 1);
+        card_ready       = fr == FR_OK;
+        if(!card_ready)
+            snprintf(mount_error, sizeof(mount_error), "mnt:%d sd:%lx", (int)fr,
+                     (unsigned long)hsd1.ErrorCode);
+    }
     snd_migration_checked = false; // possibly a different card
 }
 

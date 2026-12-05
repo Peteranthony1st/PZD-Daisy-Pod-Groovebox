@@ -57,7 +57,7 @@ y=step(p,d,y,'A','Prepare the SD card',
  tip='The template holds the demo song, starter sounds and the folders the Groovebox saves into. A Pod that has never run this firmware needs a one-time bootloader install first: see the manual.')
 y=step(p,d,y,'B','Put the card in, then plug in',
  'Slide the card into the left side, under the SD mark. Plug headphones into the headphone jack, or Audio Out into speakers. A MIDI keyboard goes into MIDI In. Power comes in over USB, by the lightning mark.',
- tip='Always switch off before taking the card out or putting it in.')
+ tip='Swap the card while it\'s on, but not while saving: put it back and press Retry.')
 both=Image.open('sides-fig.png'); both=both.resize((int(both.width*0.36),int(both.height*0.36)),Image.LANCZOS)
 p.paste(both,((PW-both.width)//2,y-20)); y+=both.height+10
 y=step(p,d,y,'C','Switch on',

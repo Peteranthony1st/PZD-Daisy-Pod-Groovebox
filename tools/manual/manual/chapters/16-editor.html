@@ -1,0 +1,60 @@
+<h1>The computer editor</h1>
+
+<p>Plugged into a computer, the Groovebox can be played and edited from a big screen: every setting it has, and its MIDI tracks as grids large enough to put notes in with a mouse. The editor is one file, <code>PZD-Groovebox-Editor.html</code>, on the root of the SD card template and a download with each release. Nothing is installed and nothing goes online: it's a page in Chrome, talking to the Groovebox over the USB cable.</p>
+
+<h2>Connecting</h2>
+<ol>
+  <li>Connect the Groovebox to the computer by USB, with USB disk off (Chapter 14).</li>
+  <li>Open <code>PZD-Groovebox-Editor.html</code> in <strong>Chrome</strong> and allow MIDI access when it asks.</li>
+  <li>The editor reads every setting from the Groovebox, a few seconds, and shows <strong>Connected</strong>.</li>
+</ol>
+<p>From then on it's live both ways. Move something in the editor and the Groovebox changes as if you had turned its knob; turn a knob, record or load on the Groovebox and the editor follows. The tabs along the top pick what you see; the red bar sits under the one that's open.</p>
+<p>If the Groovebox restarts while Chrome is open (USB disk, new firmware), quit Chrome (Cmd+Q on a Mac) and open the editor again.</p>
+
+<h2>Sliders</h2>
+<p>Every slider works as a synth editor's does:</p>
+<ul>
+  <li><strong>Drag</strong> it from where it is: it never jumps to the pointer. Hold <strong>Shift</strong> while dragging for ten times finer.</li>
+  <li><strong>Click</strong> it, and the scroll wheel and the arrow keys move it a step at a time (a level 1%, or 0.1% with Shift).</li>
+  <li><strong>Double-click</strong> it or its value to type one: a number as the Groovebox counts it, a level as a percentage of the slider. Enter sets it, Esc leaves it.</li>
+</ul>
+
+<h2>The grid</h2>
+<img class="figure" src="../../../../images/editor-grid.jpg" alt="The editor's grid: a MIDI track's piano roll">
+<p>The <strong>Grid</strong> tab shows a MIDI track's current pattern: a piano roll of every note, the highest at the top, or on an SMPDR track its 24 pads with pad 1 at the bottom. Across the top are the eight tracks, as Home's boxes (the engine and the pattern under each), the patterns A&ndash;H, brighter where they hold notes, and the track's engine, length, quantise, swing and transpose.</p>
+<table>
+  <tr><th>To</th><th>Do</th></tr>
+  <tr><td>Add a note</td><td>Click an empty step (you hear it)</td></tr>
+  <tr><td>Delete a note</td><td>Click it</td></tr>
+  <tr><td>Move a note</td><td>Drag it</td></tr>
+  <tr><td>Set its length</td><td>Drag its right edge</td></tr>
+  <tr><td>Give it a roll</td><td>Right-click it and pick &times;2 &hellip; &times;8</td></tr>
+  <tr><td>Set velocity</td><td>Drag in the strip under the grid: the note last touched, or every note starting there</td></tr>
+  <tr><td>Hear a note</td><td>Click a key on the left</td></tr>
+  <tr><td>Zoom</td><td><strong>&minus; / Fit / +</strong>, a pinch or Cmd+scroll for time, Option+scroll for the rows</td></tr>
+</table>
+<p>A pattern clicked while the track plays takes over at the end of the one playing, as on the Groovebox. A playhead follows the track while it plays.</p>
+
+<h2>The engines</h2>
+<img class="figure" src="../../../../images/editor-dexed.jpg" alt="The editor's Dexed tab">
+<p>Each engine has a tab with every setting its pages have, headed by its on/off, MIDI channel and level. Envelopes, filters and LFOs are drawn as you set them.</p>
+<ul>
+  <li><strong>Dexed A and B</strong> show the algorithm as the Groovebox draws it, carriers filled and a switched-off operator dotted, and the six operators side by side with each one's envelope.</li>
+  <li><strong>Grains</strong> shows its recording large, with Position, Spray, a grain's length and the Loop range over it. Position and the Loop's ends drag straight on the waveform, and every playing voice's pointer moves across it.</li>
+</ul>
+<img class="figure" src="../../../../images/editor-operators.jpg" alt="Dexed's six operators side by side">
+
+<h2>Global, Mixer, FX and Arp</h2>
+<img class="figure" src="../../../../images/editor-mixer.jpg" alt="The editor's mixer">
+<ul>
+  <li><strong>Global</strong>: the looper and every engine on or off as Home-style tiles, the tempo large, bars, metronome, clock, speed and Bypass, each engine's MIDI channel and the pedal, the Dexed split and the screen saver.</li>
+  <li><strong>Mixer</strong>: all 14 channels as strips, each a fader with pan and the reverb and delay sends.</li>
+  <li><strong>FX</strong>: the master filter, the reverb, the delay (with its repeats drawn), Bypass's sends, and the sidechain with each channel's amount.</li>
+  <li><strong>Arp</strong>: every engine's arpeggiator side by side, and each MIDI track's: the arp of the pattern it's on.</li>
+</ul>
+
+<h2>The scope</h2>
+<p>Click the box in the header and the editor shows the Groovebox's sound as it arrives over USB audio, held still and scaled as the Groovebox's own scopes are, with its level beside it. Chrome asks once to use the audio input. The computer draws it, so the Groovebox does no extra work.</p>
+
+<h2>What stays on the Groovebox</h2>
+<p>Saving and loading, the card, export and USB disk are done on the Groovebox. The editor changes the Groovebox's settings directly, so a Performance saved on the Groovebox keeps everything set from the editor.</p>

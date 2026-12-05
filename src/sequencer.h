@@ -181,6 +181,8 @@ class MidiSequencer
                           uint32_t len_ticks);
     void RequestSetRoll(int t, int32_t from, int32_t to, uint8_t note, int roll_count,
                         uint32_t len_ticks);
+    // Room left in the queue those go through.
+    int EditRoom() const { return kEditQueue - (int)(edit_head_ - edit_tail_); }
     // For drawing (unlocked -- an edit landing mid-frame just draws once
     // slightly stale).
     const Event* GetEvents(int t) const { return events_[t]; }

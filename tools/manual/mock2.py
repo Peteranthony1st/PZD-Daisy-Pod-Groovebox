@@ -33,7 +33,7 @@ def compose(style):
         tw=d.textlength(txt,font=Fs); d.text((x+w/2-tw/2,padT-90),txt,font=Fs,fill=(120,120,120))
     fx,fy=xs[1],padT; rx=xs[2]; lx=xs[0]
     left=[('Screen','',fx+300,fy+300),('Power light','Daisy power',fx+FLOWER[0]-100,fy+FLOWER[1]),
-          ('USB','Power',lx+315,fy+1120),('SD card','',lx+75,fy+1380)]
+          ('USB','Power, MIDI, audio',lx+315,fy+1120),('SD card','',lx+75,fy+1380)]
     right=[('Encoder','Turn · Click · Hold',fx+ENC[0]+60,fy+ENC[1]-60),
            ('MIDI In','',rx+250,fy+945),('Audio In','',rx+250,fy+1147),('Audio Out','',rx+250,fy+1349),('Headphones','',rx+250,fy+1548)]
     bottom=[('B1 + LED 1','Green play · Blue pause',fx+BTN[0][0],fy+BTN[0][1]),('B2 + LED 2','Red: recording',fx+BTN[1][0],fy+BTN[1][1]),

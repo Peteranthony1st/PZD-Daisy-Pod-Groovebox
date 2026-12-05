@@ -92,7 +92,7 @@ y=step(p,d,y,'A','Plug it in',
  'One cable from the keyboard\'s MIDI Out to MIDI In: 5-pin DIN male to 3.5 mm TRS male, or TRS to TRS if the keyboard has a 3.5 mm MIDI Out. The keyboard needs its own power: the Groovebox doesn\'t power it.')
 cf=chain_figure(); p.paste(cf,((PW-cf.width)//2,y-30)); y+=cf.height-20
 tip=('MIDI In is Type A, the MIDI standard. If a controller\'s TRS output is Type B (some Arturia and Novation '
-     'gear), use a Type B to Type A cable. MIDI comes in through MIDI In only, not over USB.')
+     'gear), use a Type B to Type A cable. A computer can also play it over USB.')
 n=len(wrap(d,tip,F(22),PW-2*M-90)); bh=24+n*int(22*1.4)
 d.rounded_rectangle([M+44,y-20,PW-M,y-20+bh],12,fill=(240,238,232))
 para(d,M+64,y-8,tip,F(22),PW-2*M-90,MUTE,1.4)

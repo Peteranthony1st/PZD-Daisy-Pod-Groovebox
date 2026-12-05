@@ -166,6 +166,9 @@ class Ui
     // then keeps it up until kSplashMs after it appeared, or until a
     // button or encoder press skips it.
     static void DrawSplash(daisy::OneBitGraphicsDisplay* display);
+    // The USB disk mode's screen (see GlobalPage::UsbDisk, main.cpp).
+    static void DrawUsbDiskMode(daisy::OneBitGraphicsDisplay* display, const char* big,
+                                const char* line1, const char* line2, const char* b2 = "");
 
     // Read by main.cpp's audio callback every block.
     float GetMasterVolume() const { return master_volume_; }
@@ -278,6 +281,7 @@ class Ui
     // A note to sound for a moment (the MIDI grid's cursor), played by the
     // control interrupt: it bumps PreviewSeq() when there's a new one.
     uint32_t PreviewSeq() const { return preview_seq_; }
+    void     Preview(int engine, int note, int velocity); // main loop (the editor too)
     void     GetPreview(int* engine, int* note, int* velocity) const
     {
         *engine   = preview_engine_;
@@ -405,6 +409,14 @@ class Ui
     bool IsLooperEnabled() const { return looper_enabled_; }
 
   private:
+    // The computer editor's Global, Mixer, FX and Arp settings (editor.cpp)
+    // read and set these as the pages here do.
+    friend struct EditorUi;
+    // Global's switches, shared by its buttons and the editor: an engine
+    // (MidiSequencer's numbering) or the looper on or off.
+    bool EngineEnabled(int engine) const;
+    void SetEngineEnabled(int engine, bool on);
+    void SetLooperEnabled(bool on);
     enum class Screen
     {
         Home,
@@ -529,6 +541,10 @@ class Ui
         File,
         Snap,
         SdMgmt,
+        // USB disk (usb_device.h): B2, then B2 again, restarts the Pod as a
+        // USB drive for the card; ejecting it there restarts it as the
+        // Groovebox (installing new firmware if there is some).
+        UsbDisk,
         Export,
         // The screen saver: K1 its timeout, B1 sleep now, B2 saves the
         // timeout as the power-up default (SCREEN.DAT).
@@ -2010,7 +2026,6 @@ class Ui
     void DrawArpScreen();
     void DrawArpPattern(const Arpeggiator::Settings& s);
     void DrawStarToggle(bool left, const char* pair, bool second);
-    void Preview(int engine, int note, int velocity);
     volatile uint32_t preview_seq_    = 0;
     volatile int      preview_engine_ = 0, preview_note_ = 60, preview_vel_ = 100;
     void HandleArpVariationButton(daisy::Switch& b, bool released, int dir, bool& repeating);
@@ -2110,6 +2125,12 @@ class Ui
     bool       UpdateSaver(const UiControlEvents& ev);
     void       SetSaver(Saver s);
     void       DrawDisplayPage();
+    // Global:USB, USB disk (see GlobalPage::UsbDisk).
+    bool usb_confirm_         = false; // B2 asked once: B2 again restarts as the drive
+    char usb_disk_status_[24] = {};
+    void UsbDiskB1();
+    void UsbDiskB2();
+    void DrawUsbDiskPage();
     // A track's pages (Screen::SeqTrack), rotated through with the
     // encoder: Track (engine, length), Quant (quantise, swing), then one
     // Grid page per bar of the track.

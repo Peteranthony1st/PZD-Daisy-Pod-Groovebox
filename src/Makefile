@@ -1,6 +1,6 @@
 TARGET = main
 
-CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp
+CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp usb_device.cpp editor.cpp
 # msfa (the real DX7 emulation core, vendored from Synth_Dexed -- see
 # msfa/synth.h's own provenance comment).
 CPP_SOURCES += msfa/exp2.cpp msfa/freqlut.cpp msfa/sin.cpp msfa/fm_op_kernel.cpp msfa/fm_core.cpp msfa/env.cpp msfa/pitchenv.cpp msfa/lfo.cpp msfa/porta.cpp msfa/dx7note.cpp msfa/EngineMsfa.cpp
@@ -38,6 +38,16 @@ APP_TYPE = BOOT_QSPI
 # flash, while everything else still gets QSPI's extra room.
 LDSCRIPT = STM32H750IB_qspi_custom.lds
 
+# The USB drive (usb_device.cpp): ST's mass-storage class, which libDaisy
+# ships but doesn't build. 4 KB a transfer (8 SD blocks) -- see
+# usb_device.h for what that costs the control tick. Before the
+# include: core/Makefile fixes its object list as it reads it.
+MSC_DIR = $(LIBDAISY_DIR)/Middlewares/ST/STM32_USB_Device_Library/Class/MSC
+C_SOURCES += $(MSC_DIR)/Src/usbd_msc.c $(MSC_DIR)/Src/usbd_msc_bot.c \
+             $(MSC_DIR)/Src/usbd_msc_data.c $(MSC_DIR)/Src/usbd_msc_scsi.c
+C_INCLUDES += -I$(MSC_DIR)/Inc
+C_DEFS += -DMSC_MEDIA_PACKET=4096U
+
 SYSTEM_FILES_DIR = $(LIBDAISY_DIR)/core
 include $(SYSTEM_FILES_DIR)/Makefile
 
@@ -55,6 +65,7 @@ include $(SYSTEM_FILES_DIR)/Makefile
 # generally safe for audio DSP, but a genuine semantic change) --
 # listen carefully for anything different, not just measure CPU.
 CFLAGS += -ffast-math
+
 
 # -O2/-O3/-ffast-math above all optimize each .cpp file in isolation --
 # the compiler working on dexed_synth.cpp has zero visibility into
@@ -84,3 +95,7 @@ ifeq ($(SUPERSAW_CPU_TEST),1)
 CFLAGS += -DSUPERSAW_CPU_TEST
 endif
 LDFLAGS += -flto $(OPT)
+
+# The editor's settings tables are lambdas; C++17 lets them be constants,
+# so they stay in flash rather than costing SRAM.
+$(BUILD_DIR)/editor.o: CPP_STANDARD = -std=gnu++17

@@ -1,0 +1,1931 @@
+<!doctype html>
+<!--
+  PZD Groovebox editor: open in Chrome with the Groovebox connected by USB.
+  Its scope reads the Groovebox's USB audio, so it costs the Pod nothing.
+  It asks the Pod what settings it has (src/editor.h has the protocol) and
+  builds its pages from the answers, so the Pod's firmware decides what is
+  here. Changes go both ways, live.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PZD Groovebox Editor</title>
+<style>
+  /* The Quick Start's look: charcoal, white, the red accent; the grid
+     drawn like the Pod's screen, its keys the case's cream. */
+  :root {
+    --bg: #1e1e22; --panel: #26262b; --line: #3a3a40; --text: #f2f2f2; --dim: #a0a0a6;
+    --accent: #e24040; --ok: #4fd17a; --bad: #e24040; --cream: #eeebe4;
+    --screen: #000; --row-alt: #0b0b0d; --row-line: #17171a; --step: #1c1c20; --beat: #34343a; --bar: #8a8a90;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 500 14px/1.4 "Avenir Next", "Helvetica Neue", sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; padding: 14px 24px 12px;
+    position: sticky; top: 0; background: var(--bg); z-index: 1;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; margin-right: 8px; }
+  .brand img { height: 26px; display: block; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 800; letter-spacing: .02em; line-height: 1; }
+  .brand h1 small { display: block; font-size: 12px; font-weight: 500; color: var(--dim); letter-spacing: .04em; margin-top: 3px; }
+  /* The Quick Start's red bar, under the tab that's open (moveRule()). */
+  .rule { height: 3px; width: 60px; background: var(--accent); margin: 0 24px; transition: margin-left .2s ease, width .2s ease; }
+  #status { color: var(--dim); font-size: 13px; }
+  /* The scope: the Groovebox's USB audio, drawn here (no work for the Pod). */
+  #scope {
+    position: relative; width: 240px; height: 40px; background: var(--screen); border: 3px solid #111114;
+    border-radius: 6px; cursor: pointer; flex: none;
+  }
+  #scope canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #scope span {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
+  }
+  #status.ok::before, #status.bad::before {
+    content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px;
+  }
+  #status.ok::before { background: var(--ok); }
+  #status.bad::before { background: var(--bad); }
+  header > button {
+    margin-left: auto; background: transparent; color: var(--dim); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  h2 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--dim); margin: 22px 24px 0; }
+  .pages {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+    gap: 12px; padding: 12px 24px 40px;
+  }
+  .page { background: var(--panel); border-radius: 10px; padding: 12px 14px; }
+  .page h3 { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: var(--text); letter-spacing: .04em; }
+  .page h3::after { content: ""; display: block; width: 22px; height: 2px; background: var(--accent); margin-top: 4px; }
+  .row { display: grid; grid-template-columns: 92px 1fr 72px; align-items: center; gap: 10px; min-height: 32px; }
+  .row label { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; }
+  .page.ops { grid-column: 1 / -1; overflow-x: auto; }
+  /* Pictures on the cards, as the Pod's screens draw them. */
+  .page { min-width: 0; }
+  canvas.graph, canvas.opeg { max-width: 100%; min-width: 0; }
+  canvas.graph { display: block; width: 100%; height: 64px; margin: 0 0 10px; border-radius: 6px; background: #000; }
+  canvas.graph.tall { height: 150px; }
+  canvas.opeg { display: block; width: 100%; height: 46px; border-radius: 4px; background: #000; margin-bottom: 4px; }
+  /* An engine's header strip. */
+  .enghead {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 14px 28px; margin: 18px 24px 0;
+    padding: 14px 18px; background: var(--screen); border: 3px solid #111114; border-radius: 10px;
+  }
+  .engname { font-size: 26px; font-weight: 800; letter-spacing: .02em; }
+  .engname::after { content: ""; display: block; width: 40px; height: 3px; background: var(--accent); margin-top: 4px; }
+  .engctl { display: flex; flex-wrap: wrap; gap: 14px 26px; align-items: center; }
+  .hc { display: grid; grid-template-columns: auto 140px 48px; align-items: center; gap: 10px; }
+  .hc label { color: var(--dim); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+  .hc .seg { width: 140px; }
+  .hc output { font-size: 13px; font-variant-numeric: tabular-nums; }
+  /* Global: tiles, as the Pod's Home boxes; Tempo large. */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; background: var(--screen); padding: 6px; border-radius: 8px; }
+  .tile {
+    background: var(--screen); color: var(--dim); border: 1.5px solid #45454b; border-radius: 2px; padding: 8px 6px;
+    font: 700 12px/1.2 Menlo, ui-monospace, monospace; cursor: pointer; text-align: left;
+  }
+  .tile small { display: block; font-size: 10px; font-weight: 400; margin-top: 2px; }
+  .tile.on { background: var(--text); color: #000; border-color: var(--text); }
+  .bigtempo { display: flex; align-items: baseline; gap: 14px; background: var(--screen); border-radius: 8px; padding: 10px 14px; margin-bottom: 10px; }
+  .bigtempo .bpm { font: 700 40px/1 Menlo, ui-monospace, monospace; }
+  .bigtempo .bpm::after { content: " BPM"; font-size: 14px; color: var(--dim); }
+  .bigtempo .bars { font: 700 16px Menlo, ui-monospace, monospace; color: var(--dim); }
+  .page.wave { grid-column: 1 / -1; }
+  .wavewrap { position: relative; height: 170px; background: #000; border: 4px solid #111114; border-radius: 8px; }
+  .wavewrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: ew-resize; touch-action: none; }
+  #wavemsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 13px; }
+  /* Fixed columns: what's in a cell (a picture drawn at the screen's
+     pixel density, say) never widens it. */
+  .ops table { border-collapse: collapse; width: 100%; min-width: 860px; table-layout: fixed; }
+  .ops thead th:first-child { width: 96px; }
+  .ops th { color: var(--dim); font-size: 12px; font-weight: 600; text-align: left; padding: 3px 8px 3px 0; white-space: nowrap; }
+  .ops thead th { color: var(--text); font-size: 13px; letter-spacing: .06em; padding-bottom: 6px; }
+  .ops td { padding: 2px 8px; border-left: 1px solid var(--line); }
+  .ops td { display: table-cell; }
+  .ops td > * { vertical-align: middle; }
+  .ops td .slider { display: inline-block; vertical-align: middle; width: calc(100% - 64px); }
+  .ops td output { display: inline-block; width: 46px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .ops td .seg, .ops td select { display: inline-flex; width: calc(100% - 50px); }
+  .ops td select { font-size: 12px; padding: 2px 4px; }
+  .slider {
+    position: relative; height: 18px; margin: 0 7px; cursor: ew-resize; touch-action: none; outline: none;
+  }
+  .slider::before { content: ""; position: absolute; left: 0; right: 0; top: 7px; height: 4px; border-radius: 2px; background: #4a4a52; }
+  .slider .fill { position: absolute; left: 0; top: 7px; height: 4px; border-radius: 2px; background: var(--accent); }
+  .slider .thumb {
+    position: absolute; top: 2px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%;
+    background: var(--text); box-shadow: 0 0 0 2px var(--accent);
+  }
+  .slider.v { width: 18px; height: 150px; margin: 7px auto; cursor: ns-resize; }
+  .slider.v::before { left: 7px; right: auto; top: 0; bottom: 0; width: 4px; height: auto; }
+  .slider.v .fill { left: 7px; top: auto; bottom: 0; width: 4px; height: 0; }
+  .slider.v .thumb { top: auto; left: 2px; margin: 0 0 -7px; }
+  /* The mixer: channel strips. */
+  .page.strips { grid-column: 1 / -1; overflow-x: auto; }
+  .desk { display: flex; gap: 6px; }
+  .strip { flex: 1 0 74px; background: #1c1c20; border-radius: 6px; padding: 8px 6px; display: flex; flex-direction: column; align-items: stretch; }
+  .strip .chan { font: 700 12px Menlo, monospace; text-align: center; color: var(--text); }
+  .strip .fader { display: flex; flex-direction: column; align-items: center; }
+  .strip .fader output { font-size: 12px; text-align: center; }
+  .strip .knob { margin-top: 6px; }
+  .strip .knob label { display: block; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+  .strip .knob .slider { margin: 2px 7px 0; }
+  .strip .knob output { display: block; font-size: 11px; text-align: right; }
+  .slider:focus-visible .thumb, .slider:active .thumb { box-shadow: 0 0 0 3px var(--accent), 0 0 0 5px #e2404055; }
+  output { cursor: text; }
+  .typein {
+    width: 64px; background: var(--bg); color: var(--text); border: 1px solid var(--accent); border-radius: 4px;
+    font: inherit; font-size: 12px; padding: 1px 4px; text-align: right;
+  }
+  select {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: 4px 6px; font: inherit;
+  }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .seg button {
+    flex: 1; background: var(--bg); color: var(--dim); border: 0; padding: 4px 2px;
+    font: inherit; font-size: 12px; cursor: pointer; border-right: 1px solid var(--line);
+  }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  #help { color: var(--dim); padding: 40px 24px; max-width: 640px; }
+  #report { color: var(--dim); font: 12px/1.5 ui-monospace, Menlo, monospace; white-space: pre-wrap; padding: 0 24px; }
+  /* The views, on their own row under the brand. */
+  nav { display: flex; flex-wrap: wrap; gap: 2px; background: var(--panel); border-radius: 8px; padding: 3px;
+        order: 10; flex-basis: 100%; }
+  nav button { white-space: nowrap; }
+  #status { white-space: nowrap; }
+  header > button { white-space: nowrap; }
+  nav button {
+    background: transparent; color: var(--dim); border: 0; border-radius: 6px; padding: 5px 14px;
+    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  nav button.on { color: var(--text); background: var(--line); }
+  #gridview { padding: 14px 24px 20px; }
+  .gbar { display: flex; flex-wrap: wrap; gap: 14px; align-items: stretch; margin-bottom: 12px; }
+  /* The tracks and patterns as the Pod's Home boxes: outlined on black,
+     the chosen one lit. */
+  .boxes { display: flex; gap: 6px; background: var(--screen); padding: 6px; border-radius: 8px; }
+  .boxes button {
+    background: var(--screen); color: var(--text); border: 1.5px solid #8a8a90; border-radius: 2px;
+    font: 700 13px/1.15 Menlo, ui-monospace, monospace; cursor: pointer; padding: 4px 7px; text-align: left;
+    min-width: 62px; white-space: nowrap;
+  }
+  .boxes button small { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; font-weight: 400; color: #c8c8cc; }
+  .boxes button.on { background: var(--text); color: #000; border-color: var(--text); }
+  .boxes button.on small { color: #333; }
+  .boxes.pats button { min-width: 0; padding: 4px 8px; text-align: center; color: #6a6a70; border-color: #45454b; }
+  .boxes.pats button.has { color: var(--text); border-color: #8a8a90; }
+  .boxes.pats button.on { color: #000; border-color: var(--text); }
+  .boxes.pats button.next { animation: blink 0.6s steps(2) infinite; }
+  @keyframes blink { 50% { background: var(--accent); color: #fff; border-color: var(--accent); } }
+  #tinfo { color: var(--dim); font-size: 13px; align-self: center; }
+  .zoom { margin-left: auto; display: flex; gap: 2px; background: var(--panel); border-radius: 8px; padding: 3px; align-self: center; }
+  .zoom button {
+    background: transparent; color: var(--text); border: 0; border-radius: 6px; padding: 4px 10px;
+    font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; min-width: 32px;
+  }
+  .zoom button:hover { background: var(--line); }
+  /* The shown track's settings, as its pages on the Pod. */
+  .tset { display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; margin-bottom: 12px; }
+  .tset .grp { display: flex; align-items: center; gap: 8px; }
+  .tset .lbl { color: var(--dim); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+  .tset .boxes { padding: 4px; gap: 4px; }
+  .tset .boxes button { min-width: 0; padding: 3px 7px; font-size: 11px; text-align: center; }
+  .tset .boxes button:disabled { opacity: .3; cursor: default; }
+  .tset .slider { width: 120px; }
+  .tset output { font-variant-numeric: tabular-nums; font-size: 13px; min-width: 34px; }
+  #rollwrap, #velwrap { position: relative; background: var(--screen); }
+  #rollwrap { height: max(320px, calc(100vh - 350px)); border-radius: 10px 10px 0 0; border: 6px solid #111114; border-bottom: 0; }
+  #velwrap { height: 90px; border-radius: 0 0 10px 10px; border: 6px solid #111114; border-top: 1px solid #2a2a30; }
+  #roll { position: absolute; inset: 0; overflow: auto; }
+  #rollwrap canvas, #velwrap canvas { position: absolute; top: 0; left: 0; pointer-events: none; }
+  #velwrap { cursor: ns-resize; }
+  #rollmenu {
+    position: fixed; z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px; display: flex; gap: 4px; align-items: center; box-shadow: 0 4px 16px #0008;
+  }
+  #rollmenu span { color: var(--dim); font-size: 12px; margin: 0 4px; }
+  #rollmenu button {
+    background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 5px;
+    padding: 3px 8px; font: inherit; font-size: 12px; cursor: pointer;
+  }
+  #rollmenu button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  #ghelp { color: var(--dim); font-size: 12px; margin-top: 8px; }
+  @media (max-width: 480px) {
+    header { padding: 10px 16px; flex-wrap: wrap; }
+    .rule { margin: 0 16px; }
+    .pages { padding: 12px 16px 40px; grid-template-columns: 1fr; }
+    #gridview { padding: 12px 16px 20px; }
+    h2 { margin: 20px 16px 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <img alt="PZD" src="data:image/png;base64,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">
+    <h1>GROOVEBOX<small>Editor</small></h1>
+  </div>
+  <nav id="nav" hidden>
+    <button data-view="gridview" class="on">Grid</button>
+  </nav>
+  <div id="scope" title="The Groovebox's output, from its USB audio -- click to turn on or off">
+    <canvas id="scopec"></canvas><span id="scopemsg">Scope</span>
+  </div>
+  <div id="status">Starting…</div>
+  <button id="reload" hidden>Read again</button>
+</header>
+<div class="rule"></div>
+<div id="help">
+  Connect the Groovebox to this computer by USB (with USB disk off), then
+  allow MIDI access when Chrome asks.
+</div>
+<div id="report" hidden></div>
+<section id="gridview" hidden>
+  <div class="gbar">
+    <div id="tracks" class="boxes"></div>
+    <div id="patterns" class="boxes pats"></div>
+    <div id="tinfo"></div>
+    <div class="zoom" title="Zoom: pinch or Cmd+scroll on the grid; Option+scroll for row height">
+      <button id="zOut">−</button><button id="zFit">Fit</button><button id="zIn">+</button>
+    </div>
+  </div>
+  <div class="tset">
+    <div class="grp"><span class="lbl">Engine</span><div id="tEngine" class="boxes pats"></div></div>
+    <div class="grp"><span class="lbl">Length</span><div id="tLength" class="boxes pats"></div></div>
+    <div class="grp"><span class="lbl">Quantise</span><div id="tQuant" class="boxes pats"></div></div>
+    <div class="grp"><span class="lbl">Swing</span><span id="tSwing"></span><output id="oSwing"></output></div>
+    <div class="grp"><span class="lbl" id="lTp">Transpose</span><span id="tTp"></span><output id="oTp"></output></div>
+  </div>
+  <div id="rollwrap"><div id="roll"><div id="spacer"></div></div><canvas id="rollc"></canvas></div>
+  <div id="velwrap"><canvas id="velc"></canvas></div>
+  <div id="ghelp">Click to add a note, click a note to delete it, drag it to move it, drag its right
+    edge for its length, right-click it for a roll. Drag in the strip below for velocity. Click a key
+    to hear it.</div>
+</section>
+<div id="rollmenu" hidden></div>
+<div id="engines"></div>
+<script>
+"use strict";
+const ID = [0x7D, 0x50, 0x5A];
+const KIND = { LEVEL: 0, NUMBER: 1, CHOICE: 2, SWITCH: 3 };
+
+let input = null, output = null;
+let settings = [];          // index -> {page, name, kind, steps, choices, el}
+let waiting = null;         // {cmd, resolve} for the one request in flight
+let reading = false;
+
+const $ = (id) => document.getElementById(id);
+function status(text, cls) { const s = $("status"); s.textContent = text; s.className = cls || ""; }
+
+// --- Messages ---------------------------------------------------------------
+
+// What happened, shown if the Groovebox doesn't answer.
+const log = [];
+let midi = null, heard = 0;
+function note(line) { log.push(line); if (log.length > 30) log.splice(5, 1); }
+const hex = (d) => Array.from(d, (b) => b.toString(16).padStart(2, "0")).join(" ");
+function report() {
+  const ports = (m) => [...m.values()].map((p) => `${p.name} (${p.state}, ${p.connection})`).join("; ") || "none";
+  $("report").textContent = [
+    `Inputs: ${midi ? ports(midi.inputs) : "-"}`, `Outputs: ${midi ? ports(midi.outputs) : "-"}`,
+    `SysEx allowed: ${midi ? midi.sysexEnabled : "-"}`, `Messages heard: ${heard}`, "", ...log].join("\n");
+  $("report").hidden = false;
+}
+
+function send(body) {
+  if (!output) return;
+  const d = [0xF0, ...ID, ...body, 0xF7];
+  if (log.length < 30) note("sent " + hex(d));
+  output.send(d);
+}
+const n14 = (v) => [v & 0x7F, (v >> 7) & 0x7F];
+const n21 = (v) => [v & 0x7F, (v >> 7) & 0x7F, (v >> 14) & 0x7F];
+const r14 = (b, i) => b[i] | (b[i + 1] << 7);
+const r21 = (b, i) => b[i] | (b[i + 1] << 7) | (b[i + 2] << 14);
+function texts(b, i) {
+  const out = []; let s = "";
+  for (; i < b.length; i++) { if (b[i] === 0) { out.push(s); s = ""; } else s += String.fromCharCode(b[i]); }
+  return out;
+}
+
+// Many of one request (03 describe, 05 get), several in flight at once --
+// the Pod queues up to 16 -- each answer matched by the setting it names.
+// Requests unanswered after a while are sent again.
+let bulkTake = null;
+function bulk(cmd, reply, count, got, what) {
+  return new Promise((resolve, reject) => {
+    const WINDOW = 8;
+    const sentAt = new Map(); // in flight: index -> when sent
+    let next = 0, done = 0, quiet = 0;
+    const pump = () => {
+      while (sentAt.size < WINDOW && next < count) {
+        sentAt.set(next, performance.now());
+        send([cmd, ...n14(next)]);
+        next++;
+      }
+    };
+    bulkTake = (m) => {
+      if (m[0] !== reply) return;
+      const i = r14(m, 1);
+      if (!sentAt.has(i)) return;
+      sentAt.delete(i);
+      got(i, m);
+      done++;
+      quiet = 0;
+      if (done % 20 === 0 || done === count) status(`${what}… ${done}/${count}`);
+      if (done === count) { clearInterval(timer); bulkTake = null; resolve(); } else pump();
+    };
+    const timer = setInterval(() => {
+      const now = performance.now();
+      for (const [i, t] of sentAt) if (now - t > 400) { sentAt.set(i, now); send([cmd, ...n14(i)]); }
+      if (++quiet > 30) { clearInterval(timer); bulkTake = null; reject(new Error("no answer")); }
+    }, 100);
+    pump();
+  });
+}
+
+// One request, its answer: the Pod handles them in order, one at a time,
+// so requests wait their turn.
+let turn = Promise.resolve();
+function ask(body, cmd) {
+  const p = turn.then(() => ask1(body, cmd));
+  turn = p.catch(() => {});
+  return p;
+}
+function ask1(body, cmd) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { waiting = null; reject(new Error("no answer")); }, 1000);
+    waiting = { cmd, resolve: (m) => { clearTimeout(timer); resolve(m); } };
+    send(body);
+  });
+}
+
+function onMessage(e) {
+  const d = e.data;
+  if (++heard <= 10) note("heard " + hex(d.slice(0, 16)));
+  if (d[0] !== 0xF0 || d[1] !== ID[0] || d[2] !== ID[1] || d[3] !== ID[2]) return;
+  const m = Array.from(d.slice(4, d[d.length - 1] === 0xF7 ? d.length - 1 : d.length));
+  if (m[0] === 0x06) showValue(r14(m, 1), r21(m, 3), texts(m, 6)[0] || "");
+  if (m[0] === 0x15) playhead(m[1], r21(m, 2));
+  if (m[0] === 0x16) trackChanged(m[1]);
+  if (m[0] === 0x09 && m[1] === 0) resync();
+  if (m[0] === 0x35) { wave.pointers = []; for (let k = 0; k < m[1]; k++) wave.pointers.push(r14(m, 2 + 2 * k) / 16383); drawWave(); }
+  if (m[0] === 0x36) readWave();
+  if (bulkTake) bulkTake(m);
+  if (waiting && waiting.cmd === m[0]) { const w = waiting; waiting = null; w.resolve(m); }
+}
+
+// --- Reading the Pod's settings ------------------------------------------------
+
+async function readAll() {
+  if (reading || !output) return;
+  reading = true;
+  try {
+    status("Reading the Groovebox…");
+    // Chrome opens ports in the background: wait, so the first answer isn't lost.
+    await Promise.all([input.open(), output.open()]);
+    let info = null;
+    for (let tries = 0; !info && tries < 3; tries++) info = await ask([0x01], 0x02).catch((e) => { note("hello: " + e.message); return null; });
+    if (!info) throw new Error("no hello");
+    const count = r14(info, 2);
+    settings = [];
+    await bulk(0x03, 0x04, count, (i, d) => {
+      const t = texts(d, 8);
+      settings[i] = { group: t[0], page: t[1], name: t[2], kind: d[3], steps: r14(d, 4),
+                      lo: r14(d, 6) - 8192, choices: t[3] ? t[3].split("|") : [] };
+    }, "Reading the settings");
+    build();
+    await bulk(0x05, 0x06, count, () => {}, "Reading the values");
+    await gridStart();
+    connected = true;
+    status("Connected", "ok");
+    $("report").hidden = true;
+    $("reload").hidden = false;
+  } catch (err) {
+    note("error: " + err.message);
+    report();
+    // Chrome keeps a port from before the Pod last restarted (USB disk, a
+    // firmware install) and sends into nothing; only quitting Chrome clears it.
+    status("The Groovebox didn't answer — if it has restarted since Chrome opened, quit Chrome (Cmd+Q) and open this again", "bad");
+    $("reload").hidden = false;
+  }
+  reading = false;
+}
+
+// Every 2 s, "still here", so the Pod keeps telling us about changes (it
+// stops 75 s after it last heard from us -- closing the tab says nothing).
+// If it had stopped (a long-hidden tab's timers run late), read it all again.
+let connected = false, resyncing = false;
+setInterval(() => { if (connected) send([0x08]); }, 2000);
+async function resync() {
+  if (resyncing || reading) return;
+  resyncing = true;
+  try {
+    await bulk(0x05, 0x06, settings.length, () => {}, "Reading the values");
+    status("Connected", "ok");
+    send([0x14, gt]);
+    await reread();
+  } catch (e) {}
+  resyncing = false;
+}
+
+// --- The pages ---------------------------------------------------------------
+
+// One view per engine (the Pod names them), each its pages as cards; an
+// engine's operators (pages OP1..OP6) side by side in one table, as DX7
+// editors lay them out.
+const MATRIX_GROUPS = new Set(["Arp"]);
+const MATRIX_TITLES = { Arp: "Each engine's arp", "Arp:tracks": "Each track's arp (its current pattern)" };
+// A matrix per group, and the Arp tab's tracks apart from its engines.
+const matrixKey = (s) => s.group + (s.group === "Arp" && /^M\d$/.test(s.page) ? ":tracks" : "");
+function build() {
+  // Each matrix group's columns, in the Pod's order: Dexed's OP1..OP6,
+  // the mixer's channels, the arps' engines.
+  const columns = new Map();
+  for (const s of settings) {
+    if (!/^OP[1-6]$/.test(s.page) && !MATRIX_GROUPS.has(s.group)) continue;
+    const key = matrixKey(s);
+    if (!columns.has(key)) columns.set(key, []);
+    if (!columns.get(key).includes(s.page)) columns.get(key).push(s.page);
+  }
+  const engines = $("engines");
+  engines.textContent = "";
+  for (const b of [...$("nav").children].slice(1)) b.remove();
+  $("help").hidden = true;
+  $("nav").hidden = false;
+  const groups = new Map();
+  settings.forEach((s, i) => {
+    if (!groups.has(s.group)) {
+      const id = "g-" + s.group.replace(/\W/g, "");
+      const sec = document.createElement("section");
+      sec.id = id;
+      sec.className = "engine";
+      sec.hidden = true;
+      sec.innerHTML = `<h2></h2><div class="pages"></div>`;
+      sec.firstChild.textContent = s.group;
+      engines.appendChild(sec);
+      const b = document.createElement("button");
+      b.dataset.view = id;
+      b.textContent = s.group;
+      b.addEventListener("click", () => showView(id));
+      $("nav").appendChild(b);
+      groups.set(s.group, { sec, pages: new Map(), ops: null });
+      if (s.group === "Grains") sec.querySelector(".pages").appendChild(waveBox());
+    }
+    const g = groups.get(s.group);
+    // The mixer: a strip per channel, as a desk -- a fader for its level,
+    // pan and the sends under it.
+    if (s.group === "Mixer") {
+      if (!g.strips) {
+        const box = document.createElement("section");
+        box.className = "page strips";
+        box.innerHTML = `<h3>Channels</h3><div class="desk"></div>`;
+        g.sec.querySelector(".pages").appendChild(box);
+        g.strips = { desk: box.lastChild, by: new Map() };
+      }
+      if (!g.strips.by.has(s.page)) {
+        const st = document.createElement("div");
+        st.className = "strip";
+        st.innerHTML = `<div class="chan"></div><div class="fader"></div><div class="knobs"></div>`;
+        st.firstChild.textContent = s.page;
+        g.strips.desk.appendChild(st);
+        g.strips.by.set(s.page, st);
+      }
+      const st = g.strips.by.get(s.page);
+      const c = control(s, i, true, s.name === "Level");
+      if (s.name === "Level") st.children[1].append(c.el, c.out);
+      else {
+        const row = document.createElement("div");
+        row.className = "knob";
+        row.innerHTML = `<label></label>`;
+        row.firstChild.textContent = s.name;
+        row.append(c.el, c.out);
+        st.children[2].appendChild(row);
+      }
+      return;
+    }
+    // Side by side: Dexed's operators, the mixer's channels, the arps.
+    const key = matrixKey(s);
+    const col = columns.get(key)?.indexOf(s.page) ?? -1;
+    if (col >= 0) {
+      const cols = columns.get(key);
+      g.mats = g.mats || new Map();
+      g.ops = g.mats.get(key);
+      if (!g.ops) {
+        const box = document.createElement("section");
+        box.className = "page ops";
+        box.innerHTML = `<h3></h3><table><thead><tr><th></th></tr></thead><tbody></tbody></table>`;
+        box.firstChild.textContent = MATRIX_TITLES[key] || "Operators";
+        for (const name of cols) {
+          const th = document.createElement("th");
+          th.textContent = name;
+          box.querySelector("thead tr").appendChild(th);
+        }
+        g.sec.querySelector(".pages").appendChild(box);
+        g.ops = { box, rows: new Map() };
+        g.mats.set(key, g.ops);
+        if (cols[0] === "OP1") { // each operator's envelope
+          const tr = document.createElement("tr");
+          tr.className = "egrow";
+          tr.innerHTML = `<th>EG</th>` + cols.map(() => `<td><canvas class="opeg"></canvas></td>`).join("");
+          box.querySelector("tbody").appendChild(tr);
+          g.ops.egs = [...tr.querySelectorAll("canvas")];
+        }
+      }
+      if (!g.ops.rows.has(s.name)) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<th></th>` + "<td></td>".repeat(cols.length);
+        tr.firstChild.textContent = s.name;
+        g.ops.box.querySelector("tbody").appendChild(tr);
+        g.ops.rows.set(s.name, tr);
+      }
+      const c = control(s, i, true);
+      g.ops.rows.get(s.name).children[col + 1].append(c.el, c.out);
+      if (g.ops.egs) s.opEg = { c: g.ops.egs[col], group: s.group, page: s.page };
+      return;
+    }
+    if (!g.pages.has(s.page)) {
+      const box = document.createElement("section");
+      box.className = "page";
+      box.innerHTML = `<h3></h3>`;
+      box.firstChild.textContent = s.page;
+      g.sec.querySelector(".pages").insertBefore(box, g.ops ? g.ops.box : null);
+      g.pages.set(s.page, box);
+    }
+    const c = control(s, i);
+    const row = document.createElement("div");
+    row.className = "row";
+    const label = document.createElement("label");
+    label.textContent = s.name;
+    label.htmlFor = c.el.id;
+    row.append(label, c.el, c.out);
+    g.pages.get(s.page).appendChild(row);
+    s.card = g.pages.get(s.page);
+  });
+  // The pictures: each card with an envelope, a filter or an LFO.
+  for (const g of groups.values()) for (const card of g.pages.values()) addGraph(card);
+  engineHeaders(groups);
+  globalTiles(groups);
+  showView(view);
+}
+
+// A setting's control and its readout. compact: an operator cell.
+function control(s, i, compact, vertical) {
+  const out = document.createElement("output");
+  let el, put;
+  if (s.kind === KIND.LEVEL || s.kind === KIND.NUMBER) {
+    const level = s.kind === KIND.LEVEL;
+    const sl = slider(level ? 1000000 : s.steps - 1, level, (v) => setLater(i, v), vertical);
+    el = sl.el;
+    put = sl.put;
+    // Double-click the slider or its value to type one: a number as the
+    // Pod counts it, a level as a percentage of the slider's travel.
+    const type = () => typeIn(out, level ? "0–100%" : `${s.lo}–${s.lo + s.steps - 1}`, (txt) => {
+      const x = parseFloat(txt);
+      if (!isFinite(x)) return;
+      sl.set(level ? Math.round(x * 10000) : Math.round(x) - s.lo, true);
+    });
+    el.addEventListener("dblclick", type);
+    out.addEventListener("dblclick", type);
+    out.title = "Double-click to type a value";
+  } else if (s.choices.length <= (compact ? 2 : 4) && s.choices.join("").length <= 16) {
+    el = document.createElement("div");
+    el.className = "seg";
+    s.choices.forEach((c, k) => {
+      const b = document.createElement("button");
+      b.textContent = c;
+      b.addEventListener("click", () => setNow(i, k));
+      el.appendChild(b);
+    });
+    put = (v) => [...el.children].forEach((b, k) => b.classList.toggle("on", k === v));
+  } else {
+    el = document.createElement("select");
+    s.choices.forEach((c, k) => el.add(new Option(c, k)));
+    el.addEventListener("change", () => setNow(i, +el.value));
+    put = (v) => { el.value = v; };
+  }
+  if (!s.views) el.id = "s" + i; // the first is the one tests and labels find
+  addView(s, put, out);
+  return { el, out };
+}
+
+// A setting can show in more than one place (its card, an engine's header
+// strip, Global's tiles): each place a view, all kept the same.
+function addView(s, put, out) {
+  if (!s.views) {
+    s.views = [];
+    s.out = out;
+    s.put = (v) => s.views.forEach((w) => w.put(v));
+  }
+  s.views.push({ put, out });
+}
+
+function showValue(i, v, text) {
+  const s = settings[i];
+  if (!s || !s.put) return;
+  s.val = v;
+  s.text = text;
+  s.put(v);
+  for (const w of s.views) if (w.out) w.out.textContent = text;
+  if (s.group === "Grains") drawWave();
+  if (s.card && s.card.graph) graphSoon(s.card);
+  if (s.opEg) opEgSoon(s.opEg);
+  // An operator switched on or off changes the algorithm's picture.
+  if (s.name === "On" && /^OP\d$/.test(s.page)) for (const x of settings) if (x.group === s.group && x.name === "Algorithm" && x.card) graphSoon(x.card);
+}
+
+// Sliders send at most every 20 ms, the latest position winning.
+const pending = new Map();
+let flushTimer = null;
+function setLater(i, v) {
+  pending.set(i, v);
+  if (!flushTimer) flushTimer = setTimeout(flush, 20);
+}
+function flush() {
+  flushTimer = null;
+  for (const [i, v] of pending) send([0x07, ...n14(i), ...n21(v)]);
+  pending.clear();
+}
+function setNow(i, v) { send([0x07, ...n14(i), ...n21(v)]); }
+
+// --- Grains' sound ------------------------------------------------------------
+// Its recording drawn from the Pod's overview (each slice's lowest and
+// highest point), the Loop range shaded, Position with its Spray around it
+// and a grain's length after it, and the voices' live pointers -- as the
+// Pod's Grain page, larger. Position and Loop start/end drag (Shift: finer).
+
+const wave = { data: null, len: 0, ver: -1, pointers: [], watching: false, reading: false };
+function waveBox() {
+  const box = document.createElement("section");
+  box.className = "page wave";
+  box.innerHTML = `<h3>Sound</h3><div class="wavewrap"><canvas id="wavec"></canvas>` +
+                  `<span id="wavemsg">No sound loaded</span></div>`;
+  return box;
+}
+async function readWave() {
+  if (wave.reading || !connected) return;
+  wave.reading = true;
+  try {
+    let st;
+    for (let tries = 0; tries < 40; tries++) { // a big sound takes a moment to work out
+      st = await ask([0x30], 0x31);
+      if (st[1]) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const ver = r14(st, 2), cols = r14(st, 4), len = r21(st, 6);
+    const data = new Uint8Array(cols * 2);
+    for (let k = 0; k < cols; k += 50) {
+      const m = await ask([0x32, ...n14(k)], 0x33);
+      if (r14(m, 1) !== ver) { wave.reading = false; return readWave(); }
+      for (let j = 0; j + 5 < m.length && k + (j >> 1) < cols; j++) data[k * 2 + j] = m[5 + j];
+    }
+    Object.assign(wave, { data, len, ver });
+  } catch (e) {}
+  wave.reading = false;
+  drawWave();
+}
+const grainsSetting = (name) => settings.find((s) => s.group === "Grains" && s.name === name);
+const level01 = (s) => (s && s.val !== undefined ? s.val / 1000000 : 0);
+const msOf = (s) => (s ? parseFloat(s.out.textContent) || 0 : 0);
+
+let wavePending = false;
+function drawWave() {
+  if (wavePending || view !== "g-Grains") return;
+  wavePending = true;
+  requestAnimationFrame(() => { wavePending = false; drawWave1(); });
+}
+function drawWave1() {
+  const c = $("wavec");
+  if (!c) return;
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr || c.height !== H * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  $("wavemsg").hidden = !!(wave.data && wave.len);
+  if (!wave.data || !wave.len) return;
+  const cols = wave.data.length / 2, mid = H / 2, amp = (H / 2 - 4) / 63;
+  const ls = level01(grainsSetting("Start")), le = level01(grainsSetting("End"));
+  const [a, b] = ls <= le ? [ls, le] : [le, ls];
+  // The Loop range, and outside it dimmer.
+  g.fillStyle = "#16161a"; g.fillRect(a * W, 0, (b - a) * W, H);
+  for (let x = 0; x < W; x++) {
+    const col = Math.min(cols - 1, Math.floor(x / W * cols));
+    const lo = wave.data[col * 2] - 63, hi = wave.data[col * 2 + 1] - 63;
+    const f = x / W;
+    g.fillStyle = f >= a && f <= b ? "#d8d8dc" : "#5a5a60";
+    g.fillRect(x, mid - hi * amp, 1, Math.max(1, (hi - lo) * amp));
+  }
+  g.fillStyle = "#2a2a30"; g.fillRect(0, mid, W, 1);
+  // Loop start/end handles.
+  for (const f of [ls, le]) {
+    g.fillStyle = "#8a8a90"; g.fillRect(f * W - 0.5, 0, 1, H);
+    g.fillRect(f * W - 5, 0, 10, 6);
+  }
+  // Position, its Spray either side and a grain's length after it.
+  const secs = wave.len / 48000, pos = level01(grainsSetting("Position"));
+  const spray = msOf(grainsSetting("Spray")) / 1000 / secs, size = msOf(grainsSetting("Size")) / 1000 / secs;
+  const accent = css("--accent");
+  g.globalAlpha = 0.22; g.fillStyle = accent;
+  g.fillRect((pos - spray) * W, 0, 2 * spray * W, H);
+  g.globalAlpha = 0.5;
+  g.fillRect(pos * W, H - 8, Math.max(2, size * W), 6);
+  g.globalAlpha = 1;
+  g.fillRect(pos * W - 1, 0, 2, H);
+  g.fillRect(pos * W - 6, H - 10, 12, 10);
+  // The voices playing.
+  g.fillStyle = "#fff";
+  for (const p of wave.pointers) g.fillRect(p * W - 0.5, 8, 1, H - 20);
+}
+
+// Dragging a marker: the nearest of Position (its line or handle) and
+// Loop start/end within 8 px.
+let waveDrag = null;
+document.addEventListener("pointerdown", (e) => {
+  const c = $("wavec");
+  if (!c || e.target !== c || !wave.data) return;
+  const r = c.getBoundingClientRect(), x = e.clientX - r.left, W = r.width;
+  let best = null, dist = 9;
+  for (const name of ["Position", "Start", "End"]) {
+    const s = grainsSetting(name);
+    const d = Math.abs(level01(s) * W - x);
+    if (s && d < dist) { best = s; dist = d; }
+  }
+  if (!best) return;
+  e.preventDefault();
+  c.setPointerCapture(e.pointerId);
+  waveDrag = { s: best, x0: e.clientX, v0: best.val, W, fine: e.shiftKey };
+});
+document.addEventListener("pointermove", (e) => {
+  if (!waveDrag) return;
+  if (e.shiftKey !== waveDrag.fine) Object.assign(waveDrag, { x0: e.clientX, v0: waveDrag.s.val, fine: e.shiftKey });
+  const v = Math.max(0, Math.min(1000000, Math.round(waveDrag.v0 + (e.clientX - waveDrag.x0) / waveDrag.W * 1000000 / (e.shiftKey ? 10 : 1))));
+  const i = settings.indexOf(waveDrag.s);
+  waveDrag.s.val = v;
+  waveDrag.s.put(v);
+  setLater(i, v);
+  drawWave();
+});
+document.addEventListener("pointerup", () => { waveDrag = null; });
+window.addEventListener("resize", drawWave);
+
+// --- Pictures ------------------------------------------------------------------
+// As the Pod's pages draw them: a card with an envelope (Attack, Decay,
+// Sustain, Release) shows its shape, one with a filter its response, one
+// with an LFO its wave -- drawn here from the card's own settings.
+
+function cardSetting(card, name) { return card.settingsByName && card.settingsByName.get(name); }
+const lvl = (s) => (s && s.val !== undefined ? s.val / 1000000 : 0);
+const secs = (s) => (s && s.text ? parseFloat(s.text) || 0 : 0);
+const choice = (s) => (s && s.val !== undefined ? s.choices[s.val] || "" : "");
+
+function addGraph(card) {
+  const by = new Map();
+  for (const s of settings) if (s.card === card) by.set(s.name, s);
+  card.settingsByName = by;
+  let kind = null;
+  const title = card.querySelector("h3").textContent;
+  if (by.has("Algorithm")) kind = "algo";
+  else if (by.has("Rate 1") && by.has("Level 4")) kind = "dxeg";
+  else if (title === "Delay" && by.has("Feedback")) kind = "delay";
+  else if (title === "Duck" && by.has("Hold")) kind = "duck";
+  else if (by.has("Attack") && by.has("Release")) kind = "env";
+  else if (by.has("Cutoff") && by.has("Type")) kind = "filter";
+  else if (by.has("Wave") && by.has("Rate") && card.querySelector("h3").textContent === "LFO") kind = "lfo";
+  if (!kind) return;
+  const c = document.createElement("canvas");
+  c.className = "graph";
+  card.querySelector("h3").after(c);
+  card.graph = { kind, c };
+  if (kind === "algo") c.classList.add("tall");
+  graphSoon(card);
+}
+
+const graphQueue = new Set();
+function graphSoon(card) {
+  if (!graphQueue.size) requestAnimationFrame(() => { for (const k of graphQueue) drawGraph(k); graphQueue.clear(); });
+  graphQueue.add(card);
+}
+
+function drawGraph(card) {
+  const { kind, c } = card.graph;
+  if (kind === "algo") return drawAlgo(card, c);
+  if (kind === "dxeg") return drawDxEg(c, [1, 2, 3, 4].map((k) => lvl99(cardSetting(card, "Rate " + k))),
+                                          [1, 2, 3, 4].map((k) => lvl99(cardSetting(card, "Level " + k))), true);
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (!W) return;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  g.strokeStyle = "#2a2a30"; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(0, H - 6.5); g.lineTo(W, H - 6.5); g.stroke();
+  const accent = css("--accent");
+  const pts = [];
+  const top = 8, bot = H - 6;
+  if (kind === "env") {
+    // Times on a square-root scale, so short and long both read; the
+    // sustain held for a fixed stretch before the release.
+    const a = Math.sqrt(secs(cardSetting(card, "Attack"))), d = Math.sqrt(secs(cardSetting(card, "Decay")));
+    const r = Math.sqrt(secs(cardSetting(card, "Release"))), sus = lvl(cardSetting(card, "Sustain"));
+    const hold = 0.6, total = Math.max(a + d + hold + r, 0.001), k = (W - 8) / total;
+    const y = (v) => bot - v * (bot - top);
+    let x = 4;
+    pts.push([x, y(0)]); x += a * k; pts.push([x, y(1)]); x += d * k; pts.push([x, y(sus)]);
+    x += hold * k; pts.push([x, y(sus)]); x += r * k; pts.push([x, y(0)]);
+  } else if (kind === "filter") {
+    // A 2-pole response on a log frequency axis, cutoff where its slider is.
+    const t = choice(cardSetting(card, "Type")).toUpperCase(), fc = lvl(cardSetting(card, "Cutoff"));
+    const q = 0.7 + lvl(cardSetting(card, "Resonance")) * 6;
+    for (let x = 0; x <= W; x += 2) {
+      const r = Math.pow(2, (x / W - fc) * 10); // octaves from the cutoff
+      const den = Math.sqrt((1 - r * r) ** 2 + (r / q) ** 2);
+      let m = t.startsWith("HP") ? (r * r) / den : t.startsWith("BP") ? (r / q) / den : t.startsWith("OFF") ? 1 : 1 / den;
+      const db = 20 * Math.log10(Math.max(m, 1e-4));
+      pts.push([x, top + (bot - top) * Math.min(1, Math.max(0, (12 - db) / 48))]);
+    }
+  } else if (kind === "delay") {
+    // The repeats: one every Time, each Feedback quieter (Ping-pong
+    // alternates them up and down).
+    const t = Math.max(0.04, lvl(cardSetting(card, "Time"))), fb = lvl(cardSetting(card, "Feedback"));
+    const pp = lvl(cardSetting(card, "Ping-pong")) > 0.5;
+    const off = (cardSetting(card, "Time")?.text || "") === "Off";
+    g.fillStyle = accent;
+    let a = 1;
+    for (let k = 0, x = 6; x < W && a > 0.02 && !off; k++, x += t * (W - 12) * 0.5, a *= fb) {
+      const h = a * (bot - top) / (pp ? 2 : 1);
+      const y = pp ? (top + bot) / 2 - (k % 2 ? 0 : h) : bot - h;
+      g.globalAlpha = k ? 0.85 : 1;
+      g.fillRect(x, y, 3, h);
+      if (!fb) break;
+    }
+    g.globalAlpha = 1;
+    return;
+  } else if (kind === "duck") {
+    // The dip: straight down, held for Hold, back up over Release.
+    const hold = parseFloat(cardSetting(card, "Hold")?.text) || 0;
+    const sync = cardSetting(card, "Release sync")?.val;
+    const rel = sync ? 250 : parseFloat(cardSetting(card, "Release")?.text) || 150;
+    const k = (W - 16) / Math.max(hold + rel + 60, 1), depth = 0.7;
+    const y = (v) => top + (1 - v) * (bot - top);
+    let x = 4;
+    pts.push([x, y(1)]); x += 30 * k; pts.push([x, y(1)]); pts.push([x, y(1 - depth)]);
+    x += hold * k; pts.push([x, y(1 - depth)]);
+    for (let j = 1; j <= 24; j++) pts.push([x + (rel * k) * j / 24, y(1 - depth * Math.pow(1 - j / 24, 2))]);
+    pts.push([W - 4, y(1)]);
+  } else {
+    const w = choice(cardSetting(card, "Wave")).toLowerCase();
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647) * 2 - 1;
+    let held = 0;
+    for (let x = 0; x <= W; x += 1) {
+      const ph = (x / W) * 2 % 1; // two cycles
+      let v;
+      if (w.startsWith("tri")) v = 1 - 4 * Math.abs(ph - 0.5);
+      else if (w.startsWith("saw down")) v = 1 - 2 * ph;
+      else if (w.startsWith("saw")) v = 2 * ph - 1;
+      else if (w.startsWith("sq")) v = ph < 0.5 ? 1 : -1;
+      else if (w.startsWith("sine")) v = Math.sin(ph * 2 * Math.PI);
+      else { if (x % Math.round(W / 8) === 0) held = rnd(); v = held; }
+      pts.push([x, (top + bot) / 2 - v * (bot - top) / 2]);
+    }
+  }
+  // Filled under the line, as the Pod's drawings are solid.
+  g.beginPath();
+  pts.forEach(([x, y], k) => (k ? g.lineTo(x, y) : g.moveTo(x, y)));
+  g.strokeStyle = accent; g.lineWidth = 2; g.stroke();
+  g.lineTo(pts[pts.length - 1][0], bot); g.lineTo(pts[0][0], bot); g.closePath();
+  g.globalAlpha = 0.18; g.fillStyle = accent; g.fill(); g.globalAlpha = 1;
+}
+window.addEventListener("resize", () => { for (const s2 of settings) if (s2.card && s2.card.graph) graphSoon(s2.card); });
+
+const lvl99 = (s) => (s && s.val !== undefined ? s.val + (s.lo || 0) : 0);
+
+// A DX7 envelope as the Pod draws it: four levels joined by four rates, a
+// rate being a speed (each 16 steps halves the time a level change
+// takes), key release at a fixed place. pitch: a pitch EG, around the
+// middle line.
+function drawDxEg(c, rates, levels, pitch) {
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (!W) return;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  const top = 6, bot = H - 6, ly = (l) => bot - l / 99 * (bot - top);
+  const seg = (from, to, r) => Math.abs(from - to) / 99 * 28 * Math.pow(2, (50 - r) / 16);
+  const xOff = W * 0.7;
+  const w = [];
+  let prev = levels[3];
+  for (let i = 0; i < 3; i++) { w.push(seg(prev, levels[i], rates[i])); prev = levels[i]; }
+  w.push(seg(levels[2], levels[3], rates[3]));
+  const avail = xOff - 8, sum = w[0] + w[1] + w[2], k = sum > avail ? avail / sum : 1;
+  const pts = [[2, ly(levels[3])]];
+  let x = 2;
+  for (let i = 0; i < 3; i++) { x += w[i] * k; pts.push([x, ly(levels[i])]); }
+  pts.push([xOff, ly(levels[2])]);
+  pts.push([Math.min(W - 2, xOff + w[3] * Math.min(k, (W - 4 - xOff) / Math.max(w[3], 1))), ly(levels[3])]);
+  g.strokeStyle = "#2a2a30";
+  g.beginPath(); g.moveTo(xOff + 0.5, 0); g.lineTo(xOff + 0.5, H); g.stroke(); // key release
+  if (pitch) { g.beginPath(); g.moveTo(0, ly(50) + 0.5); g.lineTo(W, ly(50) + 0.5); g.stroke(); }
+  const accent = css("--accent");
+  g.beginPath();
+  pts.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
+  g.strokeStyle = accent; g.lineWidth = 1.5; g.stroke();
+  g.fillStyle = "#fff";
+  for (const [px, py] of pts.slice(1, 4)) g.fillRect(px - 1.5, py - 1.5, 3, 3);
+}
+
+const opEgQueue = new Map();
+function opEgSoon(e) {
+  if (!opEgQueue.size) requestAnimationFrame(() => {
+    for (const e2 of opEgQueue.values()) {
+      const get = (n) => settings.find((x) => x.group === e2.group && x.page === e2.page && x.name === n);
+      drawDxEg(e2.c, [1, 2, 3, 4].map((k) => lvl99(get("Rate " + k))), [1, 2, 3, 4].map((k) => lvl99(get("Level " + k))), false);
+    }
+    opEgQueue.clear();
+  });
+  opEgQueue.set(e.c, e);
+}
+
+// The DX7's 32 algorithms as its core stores them (msfa fm_core.cpp): per
+// operator, OP6 first, bits 0-1 the bus it writes (0 = the output), bit 2
+// adds to that bus, bits 4-5 the bus it reads, 6-7 feedback.
+const DX_ALGOS = [
+  [0xc1,0x11,0x11,0x14,0x01,0x14],[0x01,0x11,0x11,0x14,0xc1,0x14],[0xc1,0x11,0x14,0x01,0x11,0x14],
+  [0xc1,0x11,0x94,0x01,0x11,0x14],[0xc1,0x14,0x01,0x14,0x01,0x14],[0xc1,0x94,0x01,0x14,0x01,0x14],
+  [0xc1,0x11,0x05,0x14,0x01,0x14],[0x01,0x11,0xc5,0x14,0x01,0x14],[0x01,0x11,0x05,0x14,0xc1,0x14],
+  [0x01,0x05,0x14,0xc1,0x11,0x14],[0xc1,0x05,0x14,0x01,0x11,0x14],[0x01,0x05,0x05,0x14,0xc1,0x14],
+  [0xc1,0x05,0x05,0x14,0x01,0x14],[0xc1,0x05,0x11,0x14,0x01,0x14],[0x01,0x05,0x11,0x14,0xc1,0x14],
+  [0xc1,0x11,0x02,0x25,0x05,0x14],[0x01,0x11,0x02,0x25,0xc5,0x14],[0x01,0x11,0x11,0xc5,0x05,0x14],
+  [0xc1,0x14,0x14,0x01,0x11,0x14],[0x01,0x05,0x14,0xc1,0x14,0x14],[0x01,0x14,0x14,0xc1,0x14,0x14],
+  [0xc1,0x14,0x14,0x14,0x01,0x14],[0xc1,0x14,0x14,0x01,0x14,0x04],[0xc1,0x14,0x14,0x14,0x04,0x04],
+  [0xc1,0x14,0x14,0x04,0x04,0x04],[0xc1,0x05,0x14,0x01,0x14,0x04],[0x01,0x05,0x14,0xc1,0x14,0x04],
+  [0x04,0xc1,0x11,0x14,0x01,0x14],[0xc1,0x14,0x01,0x14,0x04,0x04],[0x04,0xc1,0x11,0x14,0x04,0x04],
+  [0xc1,0x14,0x04,0x04,0x04,0x04],[0xc4,0x04,0x04,0x04,0x04,0x04],
+];
+
+// The algorithm's diagram, laid out as the Pod's Algo page does (from the
+// routing, never drawn by hand): carriers on the bottom row, filled; each
+// modulator a row above what it feeds; feedback a loop; an operator that's
+// switched off dotted.
+function drawAlgo(card, c) {
+  const dpr = window.devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+  if (!W) return;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  const algoS = cardSetting(card, "Algorithm");
+  const a = Math.max(0, Math.min(31, lvl99(algoS) - 1));
+  const ops = DX_ALGOS[a];
+  const group = algoS.group;
+  const on = (i) => { const s = settings.find((x) => x.group === group && x.page === "OP" + (6 - i) && x.name === "On"); return !s || s.val !== 0; };
+  const inBus = ops.map((f) => (f >> 4) & 3), outBus = ops.map((f) => f & 3), sums = ops.map((f) => !!(f & 4));
+  const fb = ops.map((f) => (f & 0xc0) === 0xc0);
+  const parents = [[], [], [], [], [], []], carrier = [];
+  const writers = [[], [], []];
+  for (let i = 0; i < 6; i++) {
+    if (inBus[i]) parents[i] = [...writers[inBus[i]]];
+    const ob = outBus[i];
+    if (ob === 0) carrier[i] = true;
+    else if (sums[i] && writers[ob].length) writers[ob].push(i);
+    else writers[ob] = [i];
+  }
+  const col = [], claimed = [];
+  let next = 0;
+  for (let i = 0; i < 6; i++) {
+    if (!parents[i].length) col[i] = next++;
+    else if (parents[i].length === 1) {
+      const p = parents[i][0];
+      if (!claimed[p]) { col[i] = col[p]; claimed[p] = true; } else col[i] = next++;
+    } else col[i] = parents[i].reduce((t, p) => t + col[p], 0) / parents[i].length;
+  }
+  const height = [0, 0, 0, 0, 0, 0];
+  for (let i = 5; i >= 0; i--) for (const p of parents[i]) height[p] = Math.max(height[p], height[i] + 1);
+  const rows = Math.max(...height) + 1, cols = next;
+  const outY = H - 10, top = 8, pitchX = (W - 40) / cols, pitchY = (outY - 8 - top) / rows;
+  const bw = Math.min(30, pitchX * 0.6), bh = Math.min(24, pitchY * 0.7);
+  const cx = (i) => 4 + pitchX * (cols - 1 - col[i] + 0.5), cy = (i) => outY - 6 - pitchY * (height[i] + 0.5);
+  const accent = css("--accent");
+  g.strokeStyle = "#d8d8dc"; g.lineWidth = 1.5;
+  g.beginPath();
+  for (let i = 0; i < 6; i++) for (const p of parents[i]) {
+    if (cx(p) === cx(i)) { g.moveTo(cx(p), cy(p) + bh / 2); g.lineTo(cx(i), cy(i) - bh / 2); }
+    else { const sx = cx(p) < cx(i) ? cx(i) - bw / 2 : cx(i) + bw / 2; g.moveTo(cx(p), cy(p) + bh / 2); g.lineTo(cx(p), cy(i)); g.lineTo(sx, cy(i)); }
+  }
+  for (let i = 0; i < 6; i++) if (carrier[i]) { g.moveTo(cx(i), cy(i) + bh / 2); g.lineTo(cx(i), outY); }
+  g.moveTo(4, outY + 0.5); g.lineTo(W - 36, outY + 0.5);
+  for (let i = 0; i < 6; i++) if (fb[i]) { // the feedback loop, round the right side
+    const x = cx(i) + bw / 2, y = cy(i);
+    g.moveTo(x, y); g.lineTo(x + 8, y); g.lineTo(x + 8, y - bh / 2 - 6); g.lineTo(cx(i), y - bh / 2 - 6); g.lineTo(cx(i), y - bh / 2);
+  }
+  g.stroke();
+  g.font = "700 12px Menlo, monospace"; g.textAlign = "center"; g.textBaseline = "middle";
+  for (let i = 0; i < 6; i++) {
+    const x = cx(i) - bw / 2, y = cy(i) - bh / 2;
+    g.setLineDash(on(i) ? [] : [3, 3]);
+    g.fillStyle = carrier[i] && on(i) ? accent : "#000";
+    g.fillRect(x, y, bw, bh);
+    g.strokeStyle = carrier[i] && on(i) ? accent : "#d8d8dc";
+    g.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
+    g.fillStyle = carrier[i] && on(i) ? "#fff" : "#d8d8dc";
+    g.fillText(String(6 - i), cx(i), cy(i) + 1);
+  }
+  g.setLineDash([]);
+  g.fillStyle = "#8a8a90"; g.font = "600 10px 'Avenir Next', sans-serif"; g.textAlign = "left";
+  g.fillText("OUT", W - 32, outY);
+  g.fillText(`ALGORITHM ${a + 1}`, 6, top + 2);
+}
+
+// --- Engine header strips -----------------------------------------------------------
+// Across the top of each engine's tab: its name, on/off, MIDI channel and
+// level -- the same settings as on Global and the Mixer, shown here too.
+const ENGINE_MIX = { Grains: "GR", "Dexed A": "DXA", "Dexed B": "DXB", Ensemble: "ESB", Organ: "ORG",
+                     Supersaw: "SSW", SMPVO: "VOI", SMPDR: "DRM" };
+const findSetting = (group, page, name) => settings.findIndex((s) => s.group === group && s.page === page && s.name === name);
+function engineHeaders(groups) {
+  for (const [name, g] of groups) {
+    if (!(name in ENGINE_MIX)) continue;
+    const head = document.createElement("div");
+    head.className = "enghead";
+    head.innerHTML = `<div class="engname"></div><div class="engctl"></div>`;
+    head.firstChild.textContent = name;
+    const add = (label, i, vertical) => {
+      if (i < 0) return;
+      const c = control(settings[i], i, true, vertical);
+      const box = document.createElement("div");
+      box.className = "hc";
+      box.innerHTML = `<label></label>`;
+      box.firstChild.textContent = label;
+      box.append(c.el, c.out);
+      head.lastChild.appendChild(box);
+    };
+    add("Engine", findSetting("Global", "Engines", name));
+    add("MIDI channel", findSetting("Global", "MIDI", name));
+    add("Level", findSetting("Mixer", ENGINE_MIX[name], "Level"));
+    g.sec.querySelector("h2").replaceWith(head);
+  }
+}
+
+// --- Global, as the Pod's Home ----------------------------------------------------
+// The looper and engines as on/off tiles in the screen's outlined style,
+// and Tempo's BPM and bars large.
+function globalTiles(groups) {
+  const g = groups.get("Global");
+  if (!g) return;
+  const card = g.pages.get("Engines");
+  if (card) {
+    const tiles = document.createElement("div");
+    tiles.className = "tiles";
+    for (const row of [...card.querySelectorAll(".row")]) {
+      const s = settings.find((x) => x.card === card && x.name === row.querySelector("label").textContent);
+      const i = settings.indexOf(s);
+      const b = document.createElement("button");
+      b.className = "tile";
+      b.innerHTML = `<span></span><small></small>`;
+      b.firstChild.textContent = s.name;
+      b.addEventListener("click", () => setNow(i, s.val ? 0 : 1));
+      addView(s, (v) => { b.classList.toggle("on", !!v); b.lastChild.textContent = v ? "ON" : "OFF"; }, null);
+      tiles.appendChild(b);
+      row.remove();
+    }
+    card.appendChild(tiles);
+  }
+  const tempo = g.pages.get("Tempo");
+  if (tempo) {
+    const big = document.createElement("div");
+    big.className = "bigtempo";
+    big.innerHTML = `<span class="bpm"></span><span class="bars"></span>`;
+    tempo.querySelector("h3").after(big);
+    const bpm = settings[findSetting("Global", "Tempo", "BPM")], bars = settings[findSetting("Global", "Tempo", "Bars")];
+    if (bpm) addView(bpm, (v) => { big.firstChild.textContent = String(v + bpm.lo); }, null);
+    if (bars) addView(bars, (v) => { big.lastChild.textContent = `${v + bars.lo} bar${v + bars.lo === 1 ? "" : "s"}`; }, null);
+  }
+}
+
+// --- Sliders ---------------------------------------------------------------
+// As synth editors' controls work (Logic, Serum, FabFilter, Bitwig): a drag
+// moves from where the slider is (it never jumps to the pointer), Shift
+// makes it 10x finer; once clicked, the scroll wheel and arrow keys move
+// one step (a level 1%, or 0.1% with Shift); double-click types a value
+// (typeIn()).
+function slider(max, level, change, vertical) {
+  const el = document.createElement("div");
+  el.className = vertical ? "slider v" : "slider";
+  el.tabIndex = 0;
+  el.innerHTML = `<div class="fill"></div><div class="thumb"></div>`;
+  let v = 0, held = false;
+  const show = () => {
+    const f = max ? v / max : 0;
+    if (vertical) {
+      el.firstChild.style.height = f * 100 + "%";
+      el.lastChild.style.bottom = f * 100 + "%";
+    } else {
+      el.firstChild.style.width = f * 100 + "%";
+      el.lastChild.style.left = f * 100 + "%";
+    }
+  };
+  const set = (x, send) => {
+    x = Math.max(0, Math.min(max, Math.round(x)));
+    if (x === v) return;
+    v = x;
+    show();
+    if (send) change(v);
+  };
+  const step = (dir, fine) => set(v + dir * (level ? (fine ? 1000 : 10000) : 1), true);
+  let x0 = 0, v0 = 0, fine0 = false;
+  el.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    el.setPointerCapture(e.pointerId);
+    el.focus();
+    held = true; x0 = vertical ? -e.clientY : e.clientX; v0 = v; fine0 = e.shiftKey;
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!held) return;
+    // Shift pressed or let go mid-drag: carry on from here, no jump.
+    const at = vertical ? -e.clientY : e.clientX; // a fader goes up
+    if (e.shiftKey !== fine0) { x0 = at; v0 = v; fine0 = e.shiftKey; }
+    const per = max / Math.max(40, vertical ? el.clientHeight : el.clientWidth) / (e.shiftKey ? 10 : 1);
+    set(v0 + (at - x0) * per, true);
+  });
+  const up = () => { held = false; };
+  el.addEventListener("pointerup", up);
+  el.addEventListener("pointercancel", up);
+  let acc = 0;
+  el.addEventListener("wheel", (e) => {
+    // Only once it's been clicked (has focus): a swipe across the page
+    // passing over a slider scrolls the page.
+    if (document.activeElement !== el) return;
+    e.preventDefault();
+    // A mouse wheel's notch, or a trackpad's swipe in pieces: a step each.
+    acc += e.deltaMode ? -e.deltaY * 40 : -(e.deltaY || -e.deltaX);
+    while (Math.abs(acc) >= 30) { step(Math.sign(acc), e.shiftKey); acc -= Math.sign(acc) * 30; }
+  }, { passive: false });
+  el.addEventListener("keydown", (e) => {
+    const k = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 }[e.key];
+    if (!k) return;
+    e.preventDefault();
+    step(k, e.shiftKey);
+  });
+  return { el, set, put: (x) => { if (!held) { v = Math.max(0, Math.min(max, x)); show(); } } };
+}
+
+// Replaces a readout with a box to type in; Enter (or leaving it) sets,
+// Escape doesn't.
+function typeIn(out, hint, done) {
+  if (out.querySelector("input")) return;
+  const was = out.textContent;
+  const box = document.createElement("input");
+  box.className = "typein";
+  box.placeholder = hint;
+  box.title = hint;
+  out.textContent = "";
+  out.appendChild(box);
+  box.focus();
+  let finished = false;
+  const finish = (ok) => {
+    if (finished) return;
+    finished = true;
+    const txt = box.value.trim();
+    out.textContent = was;
+    if (ok && txt) done(txt.replace(/[%a-z ]+$/i, ""));
+  };
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+    e.stopPropagation();
+  });
+  box.addEventListener("blur", () => finish(true));
+}
+
+// --- Views ---------------------------------------------------------------------
+
+let view = "gridview";
+function showView(v) {
+  if (v !== "gridview" && !$(v)) v = "gridview";
+  view = v;
+  $("gridview").hidden = v !== "gridview";
+  for (const sec of $("engines").children) sec.hidden = sec.id !== v;
+  for (const b of $("nav").children) b.classList.toggle("on", b.dataset.view === v);
+  moveRule();
+  if (v === "gridview") { sizeCanvases(); draw(); }
+  // A hidden tab's pictures had no size to draw at: draw them now.
+  for (const s2 of settings) {
+    if (s2.card && s2.card.graph && $(v) && $(v).contains(s2.card)) graphSoon(s2.card);
+    if (s2.opEg && $(v) && $(v).contains(s2.opEg.c)) opEgSoon(s2.opEg);
+  }
+  // Grains' live pointers only while its tab is shown.
+  const grains = v === "g-Grains";
+  if (grains !== wave.watching && connected) { wave.watching = grains; send([0x34, grains ? 1 : 0]); }
+  if (grains) { if (!wave.data) readWave(); drawWave(); }
+}
+$("nav").firstElementChild.addEventListener("click", () => showView("gridview"));
+
+// The red bar slides under the open tab.
+function moveRule() {
+  const on = $("nav").querySelector("button.on"), rule = document.querySelector(".rule");
+  if (!on || $("nav").hidden) return;
+  const r = on.getBoundingClientRect();
+  rule.style.marginLeft = r.left + window.scrollX + "px";
+  rule.style.width = r.width + "px";
+}
+window.addEventListener("resize", moveRule);
+
+// --- The grid --------------------------------------------------------------------
+// One MIDI track's current pattern as a piano roll (drum tracks: their 24
+// pads), the same notes the Pod's grid edits. Ticks are 1/96 of a beat.
+
+const ENGINES = ["GR", "DXA", "DXB", "ENS", "ORG", "SMV", "SMD", "SSW"]; // sequencer.cpp's names
+const SMPDR = 6;
+const STATES = ["–", "▶", "‖", "○", "●"]; // Empty, Playing, Paused, counting in, Recording
+const LENGTHS = ["1/4", "1/2", "1x", "2x", "4x"];
+const QUANTS = ["Off", "1/32T", "1/32", "1/16T", "1/16", "1/8T", "1/8", "1/4"];
+const ROLLS = [1, 2, 3, 4, 6, 8];
+const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const noteName = (n) => NAMES[n % 12] + (Math.floor(n / 12) - 1); // 60 = C4, as the Pod
+const KEYW = 64, RULER = 20;  // the keys' width, the ruler's height
+let RH = 14, CW = 22;         // row height, step width: set to fit (sizeCanvases)
+const BAR = 4 * 96;
+
+const infos = [];          // per track: {engine, state, len, step, length, quant, pattern, next, has}
+let gt = 0;                // the track shown
+let notes = [];            // its notes: {tick, len, note, vel, roll}
+let pos = -1;              // its playhead, -1 = none
+let selected = null;       // the last note touched
+let drag = null;           // what the mouse is doing
+let lastEdit = 0;          // when the last edit was sent
+let rereadTimer = null;
+const scrolled = new Set(); // tracks already scrolled to their notes once
+
+const info = () => infos[gt];
+const drum = () => info() && info().engine === SMPDR;
+const rows = () => (drum() ? 24 : 128);
+const rowNote = (r) => (drum() ? 36 + 23 - r : 127 - r); // highest at the top
+const noteRow = (n) => (drum() ? 36 + 23 - n : 127 - n);
+const scale = () => CW / info().step; // pixels per tick
+
+function parseInfo(m) {
+  return { engine: m[2], state: m[3], len: r21(m, 4), step: r21(m, 7), length: m[10], quant: m[11],
+           pattern: m[12], next: m[13] - 1, has: r14(m, 14), swing: m[18], transpose: m[19] - 24 };
+}
+
+async function readInfo(t) { infos[t] = parseInfo(await ask([0x10, t], 0x11)); }
+
+async function readNotes(t) {
+  for (let tries = 0; tries < 3; tries++) {
+    const out = [];
+    let total = 1, version = -1, changed = false;
+    while (out.length < total) {
+      const m = await ask([0x12, t, ...n14(out.length)], 0x13);
+      const v = r14(m, 2);
+      total = r14(m, 4);
+      if (version >= 0 && v !== version) { changed = true; break; }
+      version = v;
+      const n = (m.length - 8) / 9;
+      if (n <= 0) break;
+      for (let j = 0; j < n; j++) {
+        const o = 8 + j * 9;
+        out.push({ tick: r21(m, o), len: r21(m, o + 3), note: m[o + 6], vel: m[o + 7], roll: m[o + 8] });
+      }
+    }
+    if (!changed) return out;
+  }
+  return null;
+}
+
+async function gridStart() {
+  for (let t = 0; t < 8; t++) await readInfo(t);
+  buildTabs();
+  await showTrack(gt);
+}
+
+async function showTrack(t) {
+  gt = t;
+  selected = null;
+  send([0x14, t]);
+  pos = -1;
+  await readInfo(t);
+  const got = await readNotes(t);
+  if (got) notes = got;
+  buildTabs();
+  sizeCanvases();
+  if (!scrolled.has(t)) { scrolled.add(t); scrollToNotes(); }
+  draw();
+}
+
+// Something changed on the Pod: read it again, once edits from here settle.
+function trackChanged(t) {
+  if (t !== gt) { readInfo(t).then(buildTabs, () => {}); return; }
+  clearTimeout(rereadTimer);
+  rereadTimer = setTimeout(reread, 150);
+}
+async function reread() {
+  if (drag || performance.now() - lastEdit < 150) { rereadTimer = setTimeout(reread, 150); return; }
+  const t = gt;
+  try {
+    await readInfo(t);
+    const got = await readNotes(t);
+    if (got && t === gt && !drag) {
+      notes = got;
+      // Keep the selection on the same note, now a fresh copy.
+      selected = selected && notes.find((n) => n.tick === selected.tick && n.note === selected.note) || null;
+    }
+  } catch (e) {}
+  buildTabs();
+  sizeCanvases();
+  draw();
+}
+
+// The Pod says where the track is every so often; in between, the
+// playhead moves on at the speed those reports show (ticks per ms, from
+// the last two), and each report puts it right again.
+const ph = { at: -1, t: 0, rate: 0 };
+function playhead(t, p) {
+  if (t !== gt) return;
+  const now = performance.now();
+  if (p >= 0x1FFFFF) { ph.at = -1; ph.rate = 0; pos = -1; draw(); return; }
+  if (ph.at >= 0 && info()) {
+    const dt = now - ph.t;
+    let dp = p - ph.at;
+    if (dp < 0) dp += info().len; // round the end
+    const r = dp / dt;
+    if (dt > 5 && dt < 1000 && r > 0 && r < 5)
+      ph.rate = ph.rate ? ph.rate * 0.7 + r * 0.3 : r;
+  }
+  ph.at = p; ph.t = now;
+  pos = p;
+  animate();
+}
+let animating = false;
+function animate() {
+  if (animating) return;
+  animating = true;
+  requestAnimationFrame(function step() {
+    if (ph.at < 0 || !info() || view !== "gridview") { animating = false; draw(); return; }
+    // Run on at most half a second past the last report (a stop shows).
+    const ahead = Math.min(performance.now() - ph.t, 500);
+    pos = (ph.at + ph.rate * ahead) % info().len;
+    drawRoll();
+    requestAnimationFrame(step);
+  });
+}
+
+function buildTabs() {
+  const tr = $("tracks");
+  tr.textContent = "";
+  infos.forEach((inf, t) => {
+    const b = document.createElement("button");
+    b.innerHTML = `M${t + 1} ${STATES[inf.state] || ""}<small><span>${ENGINES[inf.engine] || "?"}</span>` +
+                  `<span>${"ABCDEFGH"[inf.pattern] || ""}</span></small>`;
+    b.classList.toggle("on", t === gt);
+    b.addEventListener("click", () => showTrack(t));
+    tr.appendChild(b);
+  });
+  const inf = info();
+  if (!inf) return;
+  const pa = $("patterns");
+  pa.textContent = "";
+  for (let p = 0; p < 8; p++) {
+    const b = document.createElement("button");
+    b.textContent = "ABCDEFGH"[p];
+    b.classList.toggle("on", p === inf.pattern);
+    b.classList.toggle("has", !!(inf.has >> p & 1));
+    b.classList.toggle("next", p === inf.next);
+    b.title = p === inf.pattern ? "Playing" : "Switch to this pattern";
+    b.addEventListener("click", () => { send([0x1E, gt, p]); lastEdit = performance.now(); });
+    pa.appendChild(b);
+  }
+  buildSettings(inf);
+  const bars = inf.len / BAR;
+  $("tinfo").textContent = `${bars} bar${bars === 1 ? "" : "s"} · grid ${QUANTS[inf.quant] === "Off" ? "1/16" : QUANTS[inf.quant]}`;
+}
+
+// The track's settings (20 t which value), as on its pages on the Pod.
+const SHOW_ORDER = [0, 1, 2, 3, 4, 7, 5, 6]; // the Pod's engine order
+const RATIO = [0.25, 0.5, 1, 2, 4];
+function setTrack(which, v) { sendSoon("set" + which, [0x20, gt, which, v]); }
+function boxRow(el, labels, on, pick, disabled) {
+  el.textContent = "";
+  labels.forEach((text, i) => {
+    const b = document.createElement("button");
+    b.textContent = text;
+    b.classList.add("has");
+    b.classList.toggle("on", i === on);
+    b.disabled = !!(disabled && disabled(i));
+    b.addEventListener("click", () => pick(i));
+    el.appendChild(b);
+  });
+}
+function buildSettings(inf) {
+  boxRow($("tEngine"), SHOW_ORDER.map((e) => ENGINES[e]), SHOW_ORDER.indexOf(inf.engine),
+         (i) => setTrack(0, SHOW_ORDER[i]));
+  // Lengths past 16 bars at this loop aren't offered, as on the Pod.
+  const loop = inf.len / RATIO[inf.length];
+  boxRow($("tLength"), LENGTHS, inf.length, (i) => setTrack(1, i), (i) => i > 0 && loop * RATIO[i] > 16 * BAR);
+  boxRow($("tQuant"), QUANTS, inf.quant, (i) => setTrack(2, i));
+  swingSl.put(inf.swing);
+  $("oSwing").textContent = inf.swing + "%";
+  tpSl.put(inf.transpose + 24);
+  $("oTp").textContent = (inf.transpose > 0 ? "+" : "") + inf.transpose;
+  $("lTp").textContent = `Transpose ${"ABCDEFGH"[inf.pattern]}`;
+}
+const swingSl = slider(100, false, (v) => { $("oSwing").textContent = v + "%"; setTrack(3, v); });
+const tpSl = slider(48, false, (v) => {
+  $("oTp").textContent = (v > 24 ? "+" : "") + (v - 24);
+  setTrack(4, v);
+});
+$("tSwing").replaceWith(swingSl.el);
+$("tTp").replaceWith(tpSl.el);
+swingSl.el.id = "tSwing";
+tpSl.el.id = "tTp";
+for (const [o, sl, lo, hi] of [["oSwing", swingSl, 0, 100], ["oTp", tpSl, -24, 24]]) {
+  const type = () => typeIn($(o), `${lo}–${hi}`, (t) => {
+    const x = parseInt(t, 10);
+    if (isFinite(x)) sl.set(x - lo, true);
+  });
+  $(o).addEventListener("dblclick", type);
+  sl.el.addEventListener("dblclick", type);
+}
+
+// --- Drawing ---------------------------------------------------------------------
+
+const roll = $("roll"), rollc = $("rollc"), velc = $("velc");
+function sizeCanvases() {
+  const inf = info();
+  if (!inf) return;
+  // Steps stretch to fill the width (a short track), else scroll; drum
+  // tracks' 24 pads get taller rows.
+  // Fit unless zoomed (zoomCW, zoomRH: the step width and row height asked for).
+  CW = zoomCW || Math.max(22, Math.min(96, (roll.clientWidth - KEYW - 4) / (inf.len / inf.step)));
+  RH = zoomRH || (drum() ? Math.max(18, Math.min(44, Math.floor((roll.clientHeight - RULER - 2) / 24))) : 14);
+  $("spacer").style.width = KEYW + (inf.len / inf.step) * CW + "px";
+  $("spacer").style.height = RULER + rows() * RH + "px";
+  const dpr = window.devicePixelRatio || 1;
+  for (const [c, w, h] of [[rollc, roll.clientWidth, roll.clientHeight],
+                           [velc, $("velwrap").clientWidth, $("velwrap").clientHeight]]) {
+    c.width = w * dpr; c.height = h * dpr;
+    c.style.width = w + "px"; c.style.height = h + "px";
+    c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+}
+function scrollToNotes() {
+  if (drum()) { roll.scrollTop = 0; return; }
+  const ns = notes.length ? notes.map((n) => n.note) : [60];
+  const mid = (Math.min(...ns) + Math.max(...ns)) / 2;
+  roll.scrollTop = RULER + noteRow(Math.round(mid)) * RH - roll.clientHeight / 2;
+  roll.scrollLeft = 0;
+}
+
+let drawPending = false;
+function draw() {
+  if (drawPending) return;
+  drawPending = true;
+  requestAnimationFrame(() => { drawPending = false; drawRoll(); drawVel(); });
+}
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// A note's pieces on screen: one, or two if it runs round the end. A drum
+// hit fills its step, as on the Pod (its length isn't edited there).
+function pieces(n) {
+  const L = info().len;
+  if (n.tick >= L) return [];
+  if (drum()) return [[n.tick, Math.min(L, n.tick + info().step)]];
+  const end = n.tick + n.len;
+  return end <= L ? [[n.tick, end]] : [[n.tick, L], [0, end - L]];
+}
+
+function drawRoll() {
+  const inf = info();
+  if (!inf || view !== "gridview") return;
+  const g = rollc.getContext("2d");
+  const W = roll.clientWidth, H = roll.clientHeight, sx = roll.scrollLeft, sy = roll.scrollTop;
+  const k = scale(), L = inf.len, accent = css("--accent");
+  g.fillStyle = css("--screen"); g.fillRect(0, 0, W, H);
+  const r0 = Math.max(0, Math.floor((sy) / RH)), r1 = Math.min(rows(), Math.ceil((sy + H) / RH));
+  // Rows: the black keys darker.
+  for (let r = r0; r < r1; r++) {
+    const y = RULER + r * RH - sy, n = rowNote(r);
+    g.fillStyle = !drum() && [1, 3, 6, 8, 10].includes(n % 12) ? css("--row-alt") : css("--screen");
+    g.fillRect(KEYW, y, W - KEYW, RH);
+    g.fillStyle = css("--row-line");
+    g.fillRect(KEYW, y + RH - 1, W - KEYW, 1);
+  }
+  // Steps, beats, bars.
+  const x = (tick) => KEYW + tick * k - sx;
+  for (let s = Math.floor(sx / CW); s * inf.step <= L; s++) {
+    const tick = s * inf.step, px = x(tick);
+    if (px > W) break;
+    if (px < KEYW) continue;
+    if (CW < 6 && tick % 96 !== 0) continue; // too close together to see
+    g.fillStyle = tick % BAR === 0 ? css("--bar") : tick % 96 === 0 ? css("--beat") : css("--step");
+    g.fillRect(px, RULER, 1, H - RULER);
+  }
+  // Notes.
+  for (const n of notes) {
+    const r = noteRow(n.note);
+    if (r < r0 - 1 || r >= r1 + 1 || r < 0 || r >= rows()) continue;
+    const y = RULER + r * RH - sy;
+    for (const [a, b] of pieces(n)) {
+      const x0 = x(a) + (drum() ? 2 : 0), w = Math.max(3, (b - a) * k - (drum() ? 4 : 1));
+      if (x0 + w < KEYW || x0 > W) continue;
+      g.globalAlpha = 0.35 + 0.65 * n.vel / 127;
+      g.fillStyle = accent;
+      g.fillRect(x0, y + (drum() ? 2 : 1), w, RH - (drum() ? 5 : 3));
+      g.globalAlpha = 1;
+      if (n.roll > 1) { // its repeats, as ticks inside its step
+        g.fillStyle = "#000";
+        const seg = inf.step * k / n.roll;
+        for (let i = 1; i < n.roll && i * seg < w; i++) g.fillRect(x0 + i * seg, y + 3, 1, RH - 7);
+      }
+      if (n === selected) { g.strokeStyle = "#fff"; g.strokeRect(x0 + 0.5, y + 1.5, w - 1, RH - 4); }
+    }
+  }
+  // Where a dragged note would land.
+  if (drag && drag.mode === "move" && drag.moved) {
+    const n = drag.note, r = noteRow(n.note) + drag.drow;
+    g.strokeStyle = "#fff"; g.setLineDash([3, 3]);
+    g.strokeRect(x(n.tick + drag.dtick) + 0.5, RULER + r * RH - sy + 1.5, Math.max(3, n.len * k - 1), RH - 4);
+    g.setLineDash([]);
+  }
+  // The playhead.
+  if (pos >= 0 && x(pos) >= KEYW) { g.fillStyle = "#fff"; g.fillRect(x(pos), RULER, 1.5, H - RULER); }
+  // Past the end.
+  const xe = x(L);
+  if (xe < W) { g.fillStyle = "#1e1e22d0"; g.fillRect(Math.max(KEYW, xe), RULER, W - xe, H - RULER); }
+  // The ruler: bar numbers.
+  g.fillStyle = "#111114"; g.fillRect(0, 0, W, RULER);
+  g.font = "600 11px 'Avenir Next', sans-serif"; g.fillStyle = css("--dim");
+  // Bars, and beats too when there's room for them.
+  const beats = 96 * k >= 40;
+  for (let b = 0; b * 96 < L; b++) {
+    const px = x(b * 96), bar = b % 4 === 0;
+    if (px > W) break;
+    if (px < KEYW - 1 || (!bar && !beats)) continue;
+    g.fillStyle = bar ? css("--text") : css("--dim");
+    g.fillRect(px, bar ? 8 : 13, 1, RULER - (bar ? 8 : 13));
+    g.fillText(bar ? String(b / 4 + 1) : `${Math.floor(b / 4) + 1}.${b % 4 + 1}`, px + 4, 13);
+  }
+  // The keys.
+  for (let r = r0; r < r1; r++) {
+    const y = RULER + r * RH - sy, n = rowNote(r);
+    if (y < RULER - RH) continue;
+    const black = !drum() && [1, 3, 6, 8, 10].includes(n % 12);
+    g.fillStyle = black ? "#2c2c31" : css("--cream");
+    g.fillRect(0, y, KEYW - 2, RH - 1);
+    g.fillStyle = black ? "#a0a0a6" : "#1c1c1e";
+    g.font = "600 10px 'Avenir Next', sans-serif";
+    if (drum()) g.fillText(`Pad ${n - 35}`, 6, y + RH / 2 + 4);
+    else if (n % 12 === 0 || RH >= 12) g.fillText(noteName(n), 6, y + RH / 2 + 4);
+  }
+  g.fillStyle = "#111114"; g.fillRect(0, 0, KEYW, RULER);
+}
+
+function drawVel() {
+  const inf = info();
+  if (!inf || view !== "gridview") return;
+  const g = velc.getContext("2d");
+  const W = velc.clientWidth, H = velc.clientHeight, sx = roll.scrollLeft, k = scale();
+  g.fillStyle = css("--screen"); g.fillRect(0, 0, W, H);
+  g.fillStyle = css("--dim"); g.font = "600 11px 'Avenir Next', sans-serif";
+  g.fillText("Velocity", 6, 14);
+  const accent = css("--accent");
+  for (const n of notes) {
+    if (n.tick >= inf.len) continue;
+    const px = KEYW + n.tick * k - sx;
+    if (px < KEYW || px > W) continue;
+    const h = (H - 10) * n.vel / 127;
+    g.fillStyle = n === selected ? "#fff" : accent;
+    g.globalAlpha = n === selected ? 1 : 0.8;
+    g.fillRect(px, H - h, 4, h);
+    g.globalAlpha = 1;
+  }
+}
+
+roll.addEventListener("scroll", draw);
+
+// --- Zoom --------------------------------------------------------------------
+// As DAW piano rolls: time zooms around the pointer (pinch, or Cmd+scroll),
+// Option+scroll changes the row height, Fit goes back to the whole pattern.
+// The steps' width and the rows' height are in pixels, so the ticks under
+// the pointer are kept where they are.
+let zoomCW = 0, zoomRH = 0;
+function zoomTime(factor, px) {
+  const inf = info();
+  if (!inf) return;
+  const tick = (roll.scrollLeft + px - KEYW) / scale();
+  zoomCW = Math.max(4, Math.min(240, CW * factor));
+  sizeCanvases();
+  roll.scrollLeft = tick * scale() - (px - KEYW);
+  draw();
+}
+function zoomRows(factor, py) {
+  if (!info()) return;
+  const row = (roll.scrollTop + py - RULER) / RH;
+  zoomRH = Math.max(8, Math.min(48, Math.round(RH * factor)));
+  sizeCanvases();
+  roll.scrollTop = row * RH - (py - RULER);
+  draw();
+}
+roll.addEventListener("wheel", (e) => {
+  const r = roll.getBoundingClientRect();
+  // Chrome sends a trackpad pinch as a wheel with ctrlKey.
+  if (e.ctrlKey || e.metaKey) {
+    e.preventDefault();
+    zoomTime(Math.exp(-e.deltaY * 0.01), e.clientX - r.left);
+  } else if (e.altKey) {
+    e.preventDefault();
+    zoomRows(Math.exp(-(e.deltaY || e.deltaX) * 0.01), e.clientY - r.top);
+  }
+}, { passive: false });
+$("zIn").addEventListener("click", () => zoomTime(1.25, KEYW + (roll.clientWidth - KEYW) / 2));
+$("zOut").addEventListener("click", () => zoomTime(0.8, KEYW + (roll.clientWidth - KEYW) / 2));
+$("zFit").addEventListener("click", () => { zoomCW = 0; zoomRH = 0; sizeCanvases(); roll.scrollLeft = 0; draw(); });
+window.addEventListener("resize", () => { sizeCanvases(); draw(); });
+
+// --- Editing -------------------------------------------------------------------
+
+// Edits are sent at most every 30 ms, the latest of each winning.
+const outq = new Map();
+let outTimer = null;
+function sendSoon(key, body) {
+  outq.set(key, body);
+  lastEdit = performance.now();
+  if (!outTimer) outTimer = setTimeout(() => {
+    outTimer = null;
+    for (const b of outq.values()) send(b);
+    outq.clear();
+  }, 30);
+}
+const at = (n) => [...n21(n.tick), n.note];
+
+function where(e) {
+  const r = roll.getBoundingClientRect();
+  const cx = e.clientX - r.left, cy = e.clientY - r.top;
+  if (cx > roll.clientWidth || cy > roll.clientHeight) return null; // the scrollbars
+  const row = Math.floor((cy + roll.scrollTop - RULER) / RH);
+  return { cx, cy, x: cx - KEYW + roll.scrollLeft, row, inRuler: cy < RULER, inKeys: cx < KEYW };
+}
+function hit(w) {
+  const k = scale();
+  for (let i = notes.length - 1; i >= 0; i--) {
+    const n = notes[i];
+    if (noteRow(n.note) !== w.row) continue;
+    for (const [a, b] of pieces(n)) {
+      const x0 = a * k, x1 = x0 + Math.max(3, (b - a) * k);
+      if (w.x >= x0 && w.x <= x1 + 2) return { n, edge: !drum() && b === n.tick + n.len && w.x > x1 - 6 && x1 - x0 > 10 };
+    }
+  }
+  return null;
+}
+
+roll.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || !info()) return;
+  const w = where(e);
+  if (!w || w.inRuler || w.row < 0 || w.row >= rows()) return;
+  closeMenu();
+  const note = rowNote(w.row);
+  if (w.inKeys) { send([0x1F, gt, note]); return; }
+  e.preventDefault();
+  const h = hit(w);
+  if (h) {
+    selected = h.n;
+    drag = h.edge ? { mode: "len", note: h.n, len0: h.n.len }
+                  : { mode: "move", note: h.n, x0: w.x, row0: w.row, dtick: 0, drow: 0, moved: false };
+  } else {
+    const inf = info();
+    const tick = Math.floor(w.x / scale() / inf.step) * inf.step;
+    if (tick < 0 || tick >= inf.len) return;
+    const n = { tick, len: drum() ? inf.step / 2 : inf.step, note, vel: 100, roll: 1 };
+    notes.push(n);
+    selected = n;
+    sendSoon("add" + tick + ":" + note, [0x18, gt, ...at(n), 100, ...n21(n.len)]);
+  }
+  draw();
+});
+
+window.addEventListener("mousemove", (e) => {
+  if (!drag || !drag.note) return;
+  const w = where(e) || { x: e.clientX - roll.getBoundingClientRect().left - KEYW + roll.scrollLeft, row: drag.row0 };
+  const inf = info(), k = scale();
+  if (drag.mode === "len") {
+    const end = Math.round((drag.note.tick + (w.x / k - drag.note.tick)) / inf.step) * inf.step;
+    drag.note.len = Math.max(drum() ? inf.step / 2 : inf.step, Math.min(inf.len, end - drag.note.tick));
+  } else if (drag.mode === "move") {
+    const steps = Math.round((w.x - drag.x0) / k / inf.step);
+    drag.dtick = steps * inf.step;
+    drag.drow = Math.max(-noteRow(drag.note.note), Math.min(rows() - 1 - noteRow(drag.note.note), w.row - drag.row0));
+    if (drag.dtick || drag.drow) drag.moved = true;
+  }
+  draw();
+});
+
+window.addEventListener("mouseup", () => {
+  if (!drag) return;
+  const d = drag, n = d.note, inf = info();
+  drag = null;
+  if (d.mode === "len") {
+    if (n.len !== d.len0) sendSoon("len" + n.tick + ":" + n.note, [0x1B, gt, ...at(n), ...n21(n.len)]);
+  } else if (d.mode === "move") {
+    if (!d.moved) { // a click: delete it
+      notes = notes.filter((x) => x !== n);
+      selected = null;
+      sendSoon("del" + n.tick + ":" + n.note, [0x19, gt, ...at(n)]);
+    } else {
+      const tick = ((n.tick + d.dtick) % inf.len + inf.len) % inf.len;
+      const note = rowNote(noteRow(n.note) + d.drow);
+      if (!notes.some((x) => x !== n && x.tick === tick && x.note === note)) {
+        send([0x1D, gt, ...at(n), ...n21(tick), note]);
+        lastEdit = performance.now();
+        n.tick = tick; n.note = note;
+      }
+    }
+  } else if (d.mode === "vel") {
+    for (const x of d.targets) sendSoon("vel" + x.tick + ":" + x.note, [0x1A, gt, ...at(x), x.vel]);
+  }
+  draw();
+});
+
+// Right-click: the note's roll.
+const menu = $("rollmenu");
+function closeMenu() { menu.hidden = true; }
+roll.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  const w = where(e);
+  const h = w && !w.inKeys && hit(w);
+  if (!h) { closeMenu(); return; }
+  selected = h.n;
+  draw();
+  menu.textContent = "";
+  const label = document.createElement("span");
+  label.textContent = "Roll";
+  menu.appendChild(label);
+  for (const c of ROLLS) {
+    const b = document.createElement("button");
+    b.textContent = c === 1 ? "Off" : "×" + c;
+    b.classList.toggle("on", h.n.roll === c);
+    b.addEventListener("click", () => {
+      h.n.roll = c;
+      sendSoon("roll" + h.n.tick + ":" + h.n.note, [0x1C, gt, ...at(h.n), c]);
+      closeMenu();
+      draw();
+    });
+    menu.appendChild(b);
+  }
+  menu.style.left = Math.min(e.clientX, innerWidth - 260) + "px";
+  menu.style.top = e.clientY + 8 + "px";
+  menu.hidden = false;
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+
+// The velocity strip: the selected note if it's under the pointer, else
+// every note starting nearest it (a chord, or a step's drum hits).
+const velwrap = $("velwrap");
+velwrap.addEventListener("mousedown", (e) => {
+  if (e.button !== 0 || !info()) return;
+  const r = velwrap.getBoundingClientRect();
+  const x = e.clientX - r.left - KEYW + roll.scrollLeft, k = scale();
+  let targets;
+  if (selected && Math.abs(selected.tick * k + 2 - x) <= 6) targets = [selected];
+  else {
+    let best = null;
+    for (const n of notes) if (n.tick < info().len && (best === null || Math.abs(n.tick * k - x) < Math.abs(best * k - x))) best = n.tick;
+    if (best === null || Math.abs(best * k + 2 - x) > 8) return;
+    targets = notes.filter((n) => n.tick === best);
+  }
+  e.preventDefault();
+  drag = { mode: "vel", targets, top: r.top, h: r.height };
+  setVel(e);
+});
+function setVel(e) {
+  const v = Math.max(1, Math.min(127, Math.round((1 - (e.clientY - drag.top - 10) / (drag.h - 10)) * 127)));
+  for (const n of drag.targets) {
+    n.vel = v;
+    sendSoon("vel" + n.tick + ":" + n.note, [0x1A, gt, ...at(n), v]);
+  }
+  draw();
+}
+window.addEventListener("mousemove", (e) => { if (drag && drag.mode === "vel") setVel(e); });
+
+// --- The scope ---------------------------------------------------------------
+// The Groovebox's mix as it arrives over USB audio (the "PZD Groovebox"
+// input), drawn from a rising zero crossing so it holds still, with a
+// level bar at the right. Chrome's voice processing is off, so it's the
+// signal as sent.
+
+let scope = null; // {ctx, stream, an, buf}
+async function scopeOn() {
+  const msg = $("scopemsg");
+  msg.textContent = "Opening…";
+  try {
+    // Device names are only listed once audio input is allowed.
+    const first = await navigator.mediaDevices.getUserMedia({ audio: true });
+    first.getTracks().forEach((t) => t.stop());
+    const dev = (await navigator.mediaDevices.enumerateDevices())
+      .find((d) => d.kind === "audioinput" && /pzd/i.test(d.label));
+    if (!dev) { msg.textContent = "No Groovebox audio"; return; }
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
+      deviceId: { exact: dev.deviceId }, channelCount: 2,
+      echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const ctx = new AudioContext({ sampleRate: 48000 });
+    const an = ctx.createAnalyser();
+    an.fftSize = 2048;
+    an.smoothingTimeConstant = 0;
+    ctx.createMediaStreamSource(stream).connect(an); // to nothing: no echo out
+    scope = { ctx, stream, an, buf: new Float32Array(an.fftSize), peak: 0 };
+    msg.textContent = "";
+    requestAnimationFrame(drawScope);
+  } catch (e) {
+    msg.textContent = "Audio not allowed";
+  }
+}
+function scopeOff() {
+  if (!scope) return;
+  scope.stream.getTracks().forEach((t) => t.stop());
+  scope.ctx.close();
+  scope = null;
+  const c = $("scopec");
+  c.getContext("2d").clearRect(0, 0, c.width, c.height);
+  $("scopemsg").textContent = "Scope";
+}
+$("scope").addEventListener("click", () => (scope ? scopeOff() : scopeOn()));
+
+function drawScope() {
+  if (!scope) return;
+  requestAnimationFrame(drawScope);
+  const c = $("scopec"), dpr = window.devicePixelRatio || 1;
+  const W = c.clientWidth, H = c.clientHeight;
+  if (c.width !== W * dpr) { c.width = W * dpr; c.height = H * dpr; }
+  const g = c.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const b = scope.buf;
+  scope.an.getFloatTimeDomainData(b);
+  // Start where it rises through zero, leaving a screen's worth after it.
+  const span = 512;
+  let start = 0;
+  for (let i = 1; i < b.length - span; i++) if (b[i - 1] <= 0 && b[i] > 0) { start = i; break; }
+  let peak = 0;
+  for (let i = 0; i < b.length; i++) peak = Math.max(peak, Math.abs(b[i]));
+  scope.peak = Math.max(peak, scope.peak * 0.92);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  const LW = 6, w = W - LW - 4;
+  g.fillStyle = "#1c1c20"; g.fillRect(0, H / 2, w, 1);
+  // Scaled to the loudest sample shown, as the Pod's scopes are; the
+  // level bar is the true level.
+  let most = 0;
+  for (let i = start; i < start + span; i++) most = Math.max(most, Math.abs(b[i]));
+  const k = most > 0.001 ? 1 / most : 0;
+  g.strokeStyle = "#f2f2f2"; g.lineWidth = 1.2;
+  g.beginPath();
+  for (let x = 0; x < w; x++) {
+    const v = b[start + Math.floor(x * span / w)] * k;
+    const y = H / 2 - v * (H / 2 - 2);
+    x ? g.lineTo(x, y) : g.moveTo(x, y);
+  }
+  g.stroke();
+  // The level: red once it's at full scale.
+  const h = Math.min(1, scope.peak) * (H - 4);
+  g.fillStyle = scope.peak >= 0.99 ? css("--accent") : "#8a8a90";
+  g.fillRect(W - LW - 1, H - 2 - h, LW, h);
+}
+
+// --- MIDI ----------------------------------------------------------------------
+
+function findPorts(access) {
+  midi = access;
+  const pick = (ports) => [...ports.values()].find((p) => /pzd/i.test(p.name) && p.state === "connected");
+  const inp = pick(access.inputs), out = pick(access.outputs);
+  if (inp === input && out === output) return;
+  if (input) input.onmidimessage = null;
+  input = inp || null; output = out || null;
+  if (input && output) {
+    input.onmidimessage = onMessage;
+    readAll();
+  } else {
+    status("Groovebox not found — connect it by USB", "bad");
+    report();
+  }
+}
+
+$("reload").addEventListener("click", readAll);
+
+if (!navigator.requestMIDIAccess) {
+  status("This browser has no Web MIDI — use Chrome", "bad");
+} else {
+  navigator.requestMIDIAccess({ sysex: true }).then((access) => {
+    findPorts(access);
+    access.onstatechange = () => findPorts(access);
+  }, () => status("MIDI access was refused — allow it in Chrome's site settings", "bad"));
+}
+</script>
+</body>
+</html>

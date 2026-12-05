@@ -26,6 +26,8 @@
 #include "duck.h"
 #include "live_fx.h"
 #include "midi_clock.h"
+#include "usb_device.h"
+#include "editor.h"
 
 using namespace daisy;
 
@@ -654,6 +656,96 @@ volatile uint32_t g_seq_record_starts = 0; // count-ins finished, see Tick()
 // MIDI clock in (see midi_clock.h): fed by the MIDI loop, followed by the
 // audio callback while Global:Tempo's Clock is External.
 static MidiClockIn g_clock_in;
+// MIDI over the Seed's own USB port (usb_device.h): a computer sees a
+// class-compliant MIDI device, and what it sends plays exactly as the
+// MIDI IN jack does. In D2 RAM: its event queue is too big for the rest
+// of internal RAM.
+static DSY_D2_BSS MidiHandler<UsbMidiTransport> g_usb_midi;
+
+// MIDI out over USB: what the groovebox sends (clock, the MIDI tracks'
+// notes, and the MIDI IN jack's thru), collected through each 1 kHz tick
+// and queued at its end (UsbFlush()), for the next USB frame. The Pod has no
+// MIDI OUT jack (its TX pin is the encoder's click), so this is the only
+// way out. IRQs off around the buffer: notes can come from the main loop
+// too (a sequencer edit's note-off).
+static uint8_t g_usb_out[512];
+static size_t  g_usb_out_len = 0;
+
+static void UsbOut(const uint8_t* bytes, size_t n)
+{
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    if(g_usb_out_len + n <= sizeof(g_usb_out))
+    {
+        memcpy(g_usb_out + g_usb_out_len, bytes, n);
+        g_usb_out_len += n;
+    }
+    __set_PRIMASK(primask);
+}
+
+static void UsbFlush()
+{
+    static uint8_t send[sizeof(g_usb_out)];
+    const uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    const size_t n = g_usb_out_len;
+    memcpy(send, g_usb_out, n);
+    g_usb_out_len = 0;
+    __set_PRIMASK(primask);
+    // Only once a computer has the port configured: nobody would read it.
+    if(n > 0 && UsbDevice::Connected())
+        g_usb_midi.SendMessage(send, n);
+}
+
+// A MIDI track's note out, on its engine's channel (Omni sends on 1). The
+// note-off goes on the channel its note-on did, even if the channel
+// changed in between.
+static uint8_t g_usb_note_ch[MidiSequencer::kTracks][128];
+
+static int EngineMidiChannel(int e); // below, with the MIDI loop
+
+static void UsbTrackNote(int track, int engine, uint8_t note, uint8_t velocity)
+{
+    if(track < 0 || track >= (int)MidiSequencer::kTracks || note > 127)
+        return;
+    uint8_t msg[3];
+    if(velocity > 0)
+    {
+        const int ch                 = EngineMidiChannel(engine);
+        g_usb_note_ch[track][note]   = (uint8_t)(ch < 0 ? 0 : ch);
+        msg[0]                       = (uint8_t)(0x90 | g_usb_note_ch[track][note]);
+        msg[2]                       = velocity;
+    }
+    else
+    {
+        msg[0] = (uint8_t)(0x80 | g_usb_note_ch[track][note]);
+        msg[2] = 0;
+    }
+    msg[1] = note;
+    UsbOut(msg, 3);
+}
+
+// The MIDI IN jack's channel messages, passed on to the computer. Not
+// clock or Start/Stop: the groovebox sends its own (UsbClockOut()).
+static void UsbThru(const MidiEvent& ev)
+{
+    static const uint8_t kStatus[] = {0x80, 0x90, 0xA0, 0xB0, 0xC0, 0xD0, 0xE0};
+    uint8_t              msg[3];
+    if(ev.type <= PitchBend)
+        msg[0] = (uint8_t)(kStatus[ev.type] | (ev.channel & 0x0F));
+    else if(ev.type == ChannelMode)
+        msg[0] = (uint8_t)(0xB0 | (ev.channel & 0x0F));
+    else
+        return;
+    msg[1] = ev.data[0] & 0x7F;
+    msg[2] = ev.data[1] & 0x7F;
+    UsbOut(msg, ev.type == ProgramChange || ev.type == ChannelPressure ? 2 : 3);
+}
+
+// MIDI clock out while Global:Tempo's Clock is Internal: Start when the
+// loop starts (always from bar 1), 24 clocks a beat, Stop when it stops.
+// Following someone else's clock (External) it sends none.
+static void UsbClockOut(uint32_t tick, uint32_t loop_ticks, bool running);
 volatile bool      g_ext_stopped  = false; // a MIDI Stop holds everything where it is
 volatile uint32_t  g_seq_restarts = 0;     // a MIDI Start: the sequencer starts over
 volatile uint32_t  g_seq_resumes  = 0;     // a MIDI Continue: it carries on from there
@@ -687,12 +779,16 @@ static void ArpNote(int arp, uint8_t note, uint8_t velocity)
         g_arp_note_engine[arp][note] = (int8_t)(e + 1);
         EngineNoteOn(e, note, velocity,
                      arp >= Arpeggiator::kEngines ? arp - Arpeggiator::kEngines : -1);
+        if(arp >= Arpeggiator::kEngines) // a MIDI track's arp: the track's notes, out
+            UsbTrackNote(arp - Arpeggiator::kEngines, e, note, velocity);
     }
     else
     {
         const int e = g_arp_note_engine[arp][note] > 0 ? g_arp_note_engine[arp][note] - 1 : ArpEngine(arp);
         g_arp_note_engine[arp][note] = 0;
         EngineNoteOff(e, note);
+        if(arp >= Arpeggiator::kEngines)
+            UsbTrackNote(arp - Arpeggiator::kEngines, e, note, 0);
     }
 }
 
@@ -873,7 +969,10 @@ static void SeqNote(int track, int engine, uint8_t note, uint8_t velocity)
         if(g_seq_arp_note[track][note])
             g_arp.KeyDown(arp, note, velocity, true); // a chord's notes land together
         else
+        {
             EngineNoteOn(engine, note, velocity, track);
+            UsbTrackNote(track, engine, note, velocity);
+        }
     }
     else if(g_seq_arp_note[track][note])
     {
@@ -881,7 +980,27 @@ static void SeqNote(int track, int engine, uint8_t note, uint8_t velocity)
         g_arp.KeyUp(arp, note, true);
     }
     else
+    {
         EngineNoteOff(engine, note);
+        UsbTrackNote(track, engine, note, 0);
+    }
+}
+
+// An engine's MIDI channel, 0-15, or -1 for Omni (see Ui::Get*MidiChannel()).
+static int EngineMidiChannel(int e)
+{
+    switch(e)
+    {
+        case kSusGrains: return ui.GetGranularMidiChannel();
+        case kSusDexedA: return ui.GetDexedMidiChannel();
+        case kSusDexedB: return ui.GetDexedBMidiChannel();
+        case kSusEnsemble: return ui.GetEnsembleMidiChannel();
+        case kSusOrgan: return ui.GetOrganMidiChannel();
+        case kSusSmpvo: return ui.GetSampleSynthMidiChannel();
+        case kSusSmpdr: return ui.GetSampleDrumMidiChannel();
+        case kSusSupersaw: return ui.GetSupersawMidiChannel();
+    }
+    return -1;
 }
 
 // What CC 64 last said per engine (0 = nothing yet, 1 = up, 2 = down),
@@ -933,6 +1052,7 @@ void ControlTimerCallback(void*)
     // read far more natural than whatever's left of them after being
     // bunched up behind an OLED write.
     hw.midi.Listen();
+    g_usb_midi.Listen();
     // Triple-click panic from the encoder (see Ui::TakePanicRequest()):
     // the same release as a MIDI CC 123, on every engine and channel.
     if(ui.TakePanicRequest())
@@ -964,9 +1084,8 @@ void ControlTimerCallback(void*)
         for(int e = 0; e < kSusEngines; e++)
             SustainPedal(e, SustainDown(g_sus_raw[e]));
     }
-    while(hw.midi.HasEvents())
-    {
-        MidiEvent event = hw.midi.PopEvent();
+    // The MIDI IN jack and USB play the same way (see g_usb_midi).
+    auto handle_event = [&](MidiEvent event) {
         if(event.type == NoteOn)
         {
             NoteOnEvent noteon = event.AsNoteOn();
@@ -1130,7 +1249,17 @@ void ControlTimerCallback(void*)
         }
         else if(event.type == SystemCommon && event.sc_type == daisy::SongPositionPointer)
             g_clock_in.OnSongPosition(event.AsSongPositionPointer().position);
+        else if(event.type == SystemCommon && event.sc_type == daisy::SystemExclusive)
+            Editor::Push(event.sysex_data, event.sysex_message_len); // the computer editor's
+    };
+    while(hw.midi.HasEvents())
+    {
+        const MidiEvent event = hw.midi.PopEvent();
+        UsbThru(event);
+        handle_event(event);
     }
+    while(g_usb_midi.HasEvents())
+        handle_event(g_usb_midi.PopEvent());
     ui.SetPedalState(g_sus_raw_any == 0 ? -1 : (SustainDown(g_sus_raw_any) ? 1 : 0));
 
     // The sequencer, after the live notes so a note recorded this tick is
@@ -1152,9 +1281,54 @@ void ControlTimerCallback(void*)
         sequencer.RequestResume();
     }
     const bool seq_running = g_seq_running && !restart;
+    // Clock out first: a Start goes ahead of the notes on its first beat.
+    UsbClockOut(seq_tick, seq_loop, seq_running);
     sequencer.Tick(seq_tick, seq_loop, seq_running, g_seq_record_starts);
     ArpTick(seq_tick, seq_loop, seq_running);
     GridPreview();
+    UsbFlush();
+}
+
+static void UsbClockOut(uint32_t tick, uint32_t loop_ticks, bool running)
+{
+    static bool     was_running = false;
+    static uint32_t last        = 0;
+    constexpr uint32_t kTicksPerClock = MidiSequencer::kPpq / 24;
+    const bool     send   = !ui.IsClockExternal();
+    const uint32_t clock  = tick / kTicksPerClock;
+    const uint32_t clocks = loop_ticks / kTicksPerClock; // a loop's worth
+    if(running && !was_running)
+    {
+        // Start, then the clock that marks its first beat.
+        last = clock;
+        if(send)
+        {
+            const uint8_t msg[2] = {0xFA, 0xF8};
+            UsbOut(msg, 2);
+        }
+    }
+    else if(!running && was_running)
+    {
+        if(send)
+        {
+            const uint8_t msg = 0xFC;
+            UsbOut(&msg, 1);
+        }
+    }
+    else if(running && clocks > 0 && clock != last)
+    {
+        // Every clock passed since the last tick (the loop wraps). A jump
+        // further than that (a scrub) moves the beat, it doesn't play it.
+        const uint32_t passed = (clock + clocks - last) % clocks;
+        last                  = clock;
+        if(send && passed <= 2)
+            for(uint32_t i = 0; i < passed; i++)
+            {
+                const uint8_t msg = 0xF8;
+                UsbOut(&msg, 1);
+            }
+    }
+    was_running = running;
 }
 
 // Global:Tempo's Clock External, once per audio block (see midi_clock.h):
@@ -1344,6 +1518,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         g_fast_in[0][i] = in_hw[0][i];
         g_fast_in[1][i] = in_hw[1][i];
     }
+    UsbDevice::AudioRead(g_fast_in[0], g_fast_in[1], size); // a computer's audio joins Audio In
 
     // The dip: started by the note source (counted in DuckNote()), the
     // input crossing its threshold this block, or an audio track having
@@ -2177,6 +2352,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         out_hw[0][i] = mute_out ? 0.f : g_fast_out[0][i];
         out_hw[1][i] = mute_out ? 0.f : g_fast_out[1][i];
     }
+    UsbDevice::AudioWrite(out_hw[0], out_hw[1], size); // the same mix to a computer
     Prof::EndBlock(prof, Prof::Now() - prof_start, size, sample_rate);
     FinishCpuMeterBlock(size, sample_rate);
 }
@@ -2194,6 +2370,43 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
 extern uint8_t _sitcm_text[];
 extern uint8_t _eitcm_text[];
 extern uint8_t _siitcm_text[];
+
+// Started as the USB drive (Global:USB, usb_device.h): hand the card over,
+// serve it until the computer ejects it (or B2, or the cable comes out),
+// then restart as the Groovebox -- through the bootloader, which installs
+// a new main.bin if one was copied on. No audio, no Ui: only this.
+static void RunUsbDisk()
+{
+    if(!PerformanceStore::BeginUsbDisk())
+    {
+        Ui::DrawUsbDiskMode(&display, "NO SD CARD", "", "", "Restart");
+        for(;;)
+        {
+            hw.ProcessAllControls();
+            if(hw.button2.FallingEdge())
+                UsbDevice::Restart();
+            System::Delay(1);
+        }
+    }
+    UsbDevice::StartDisk();
+    Ui::DrawUsbDiskMode(&display, "THE CARD IS ON USB", "EJECT IT ON THE COMPUTER",
+                        "THEN THE GROOVEBOX RESTARTS", "Stop");
+    for(;;)
+    {
+        hw.ProcessAllControls();
+        if(UsbDevice::DiskReleased() || hw.button2.FallingEdge())
+            break;
+        System::Delay(1);
+    }
+    const bool fw = PerformanceStore::EndUsbDisk();
+    if(fw)
+        Ui::DrawUsbDiskMode(&display, "NEW FIRMWARE", "INSTALLING: ABOUT 30 S",
+                            "THE SCREEN STAYS LIKE THIS");
+    else
+        Ui::DrawUsbDiskMode(&display, "RESTARTING", "", "");
+    System::Delay(100);
+    UsbDevice::Restart();
+}
 
 int main(void)
 {
@@ -2250,6 +2463,12 @@ int main(void)
     }
     g_clock_in.Init(System::GetTickFreq());
     hw.midi.StartReceive();
+    {
+        MidiHandler<UsbMidiTransport>::Config usb_config;
+        g_usb_midi.Init(usb_config);
+        UsbDevice::Init(); // MIDI and the USB drive, see usb_device.h
+        g_usb_midi.StartReceive();
+    }
 
     // 64, not 48 -- exactly matches msfa's own fixed 64-sample
     // rendering quantum (_N_ in msfa/synth.h), so DexedSynth::Process()'s
@@ -2398,6 +2617,8 @@ int main(void)
     ui.SetDisplayCommand(&PodOledDriver::Command);
 
     PerformanceStore::Init(); // mounts the SD card if one is present
+    if(UsbDevice::DiskBoot())
+        RunUsbDisk(); // started as the USB drive: that's all this start does
 
     ui.Init(&hw, &display, &tempo, layers, kNumLayers, &granular, g_granular_scope_l,
             kGranularScopeSamples, g_granular_capture_l, g_granular_capture_r,
@@ -2412,6 +2633,12 @@ int main(void)
             g_undo_backup_r, &g_undo_owner_layer,
             &g_undo_backup_len);
     ui.SetSupersaw(&supersaw);
+    // The computer editor (editor.h), over USB MIDI.
+    Editor::Init({&granular, &dexed, &dexed_b, &ensemble, &organ, &supersaw, &sample_synth, &sample_drum, &ui},
+                 UsbOut);
+    Editor::InitTracks(
+        &sequencer, [] { return tempo.GetBars(); },
+        [](int engine, int note, int velocity) { ui.Preview(engine, note, velocity); });
     ui.SetSequencer(&sequencer);
     ui.SetArpeggiator(&g_arp);
     ui.SetDuckDetector(&g_duck_detector);
@@ -2471,6 +2698,10 @@ int main(void)
 
     hw.StartAdc();
     hw.StartAudio(AudioCallback);
+    // The audio callback (SAI1's DMA) one below the USB interrupt (0, see
+    // usb_device.h), which must answer within a 1 ms frame.
+    HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 1, 0);
+    HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 1, 0);
 
     // Drive control polling from TIM5 at 1kHz -- matches Encoder/Switch's
     // own internal 1kHz debounce rate cap, so nothing is gained by going
@@ -2485,6 +2716,9 @@ int main(void)
     control_timer.Init(tim_cfg);
     control_timer.SetCallback(ControlTimerCallback);
     control_timer.Start();
+    // Above the USB drive's work (15, see usb_device.h): a card read or
+    // write for a computer never delays the sequencer's tick.
+    HAL_NVIC_SetPriority(TIM5_IRQn, 14, 0);
 
     // Main loop's own "last seen" checkpoints for the ISR's monotonic
     // counters, used to build each iteration's UiControlEvents delta.
@@ -2544,6 +2778,7 @@ int main(void)
         }
 
         ui.Update(events);
+        Editor::Update(System::GetNow());
 
         hw.DelayMs(1);
     }
