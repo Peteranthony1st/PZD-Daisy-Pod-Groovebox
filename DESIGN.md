@@ -6781,6 +6781,19 @@ on its next heartbeat, reads everything again. The grid's playhead
 arrives with the track notices and the page moves it on between them at
 the speed they show.
 
+### The grid's selection
+
+Selection, copy and paste live in the page; the Pod only sees single-note
+edits. A group's moves go in an order where none lands on a note still to
+move (the Pod refuses a move onto a note), and big edits -- a paste, a
+group moved or deleted -- go out six every 15 ms so the Pod's 16-message
+queue never overflows. A note's length stops at the next note of its
+pitch: the sequencer keeps a note as its start and end events, paired by
+pitch, and overlapping ones of one pitch would pair the wrong way. A grid
+note's end goes before any event at the same tick (`InsertOff()`), so a
+note can end exactly where the next of its pitch starts -- on the Pod's
+own grid too.
+
 ### Where things run
 
 Requests arrive in the control interrupt with the MIDI they came in

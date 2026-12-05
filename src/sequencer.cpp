@@ -150,7 +150,7 @@ void MidiSequencer::ApplyEdit(const Edit& e)
         uint32_t on  = (uint32_t)e.from % e.len_ticks;
         uint32_t off = (on + (g > 0 ? (uint32_t)g : 1)) % e.len_ticks;
         InsertEvent(t, Event{on, e.note, e.value8, 0, 0});
-        InsertEvent(t, Event{off, e.note, 0, 0, 0});
+        InsertOff(t, Event{off, e.note, 0, 0, 0});
         if(tr.state == State::Empty)
             tr.state = State::Playing;
         return;
@@ -213,7 +213,7 @@ void MidiSequencer::ApplyEdit(const Edit& e)
             if(off >= 0)
                 RemoveAt(t, off);
             uint32_t len = e.value32 > 0 ? e.value32 : 1;
-            InsertEvent(t, Event{(on_tick + len) % e.len_ticks, e.note, 0, 0, 0});
+            InsertOff(t, Event{(on_tick + len) % e.len_ticks, e.note, 0, 0, 0});
             break;
         }
         default: break;
@@ -581,6 +581,20 @@ void MidiSequencer::InsertEvent(int t, const Event& ev)
     // playing one keeps the order it happened in.
     int i = tr.count;
     while(i > 0 && events_[t][i - 1].tick > ev.tick)
+        i--;
+    memmove(&events_[t][i + 1], &events_[t][i], (size_t)(tr.count - i) * sizeof(Event));
+    events_[t][i] = ev;
+    tr.count      = tr.count + 1;
+    tr.dirty      = true;
+}
+
+void MidiSequencer::InsertOff(int t, const Event& ev)
+{
+    Track& tr = tracks_[t];
+    if(tr.count >= kMaxEvents)
+        return;
+    int i = tr.count;
+    while(i > 0 && events_[t][i - 1].tick >= ev.tick)
         i--;
     memmove(&events_[t][i + 1], &events_[t][i], (size_t)(tr.count - i) * sizeof(Event));
     events_[t][i] = ev;

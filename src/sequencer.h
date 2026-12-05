@@ -341,6 +341,9 @@ class MidiSequencer
     void     ReleaseAll(Track& tr);
     void     Insert(int t, uint32_t tick, uint8_t note, uint8_t velocity);
     void     InsertEvent(int t, const Event& ev);
+    // A grid note's end: before any event at the same tick, so a note
+    // ending where the next of its pitch starts pairs with its own start.
+    void     InsertOff(int t, const Event& ev);
     void     RemoveAt(int t, int i);
     int      FindNoteOn(int t, int32_t from, int32_t to, uint8_t note, uint32_t len_ticks) const;
     int      FindNoteOff(int t, int on_index) const;

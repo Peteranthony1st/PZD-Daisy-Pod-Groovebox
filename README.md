@@ -345,10 +345,15 @@ Groovebox and the editor follows. Nothing is installed and nothing goes
 online: it's one page, talking to the Groovebox over the cable.
 
 - **Grid** — each MIDI track's current pattern: a piano roll of every
-  note, or on an SMPDR track its 24 pads. Click to add a note (you hear
-  it), click one to delete it, drag it to move it, drag its right edge
-  for its length, right-click it for a roll (×2 … ×8), and drag in the
-  velocity strip below. Click a key on the left to hear it. Zoom with
+  note, or on an SMPDR track its 24 pads. Click an empty step to add a
+  note (you hear it); click a note to select it (Shift-click for more),
+  or drag across empty steps to draw a box round several. Drag the
+  selection to move it, a right edge for length, right-click for a roll
+  (×2 … ×8); double-click or Delete removes. **Cmd+C** and **Cmd+V**
+  paste at the pointer, **Cmd+D** repeats the selection straight after
+  itself, **Cmd+A** selects all. Drag in the velocity strip below (a
+  selected note's bar moves all the selected ones). Click a key on the
+  left to hear it. Zoom with
   **− / Fit / +**, a pinch or Cmd+scroll (time) and Option+scroll (row
   height). Over the grid: the eight tracks (as Home's boxes), the
   patterns A–H (switched as the Groovebox switches them), and the

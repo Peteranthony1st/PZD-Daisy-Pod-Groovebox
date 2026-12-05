@@ -267,9 +267,11 @@
   </div>
   <div id="rollwrap"><div id="roll"><div id="spacer"></div></div><canvas id="rollc"></canvas></div>
   <div id="velwrap"><canvas id="velc"></canvas></div>
-  <div id="ghelp">Click to add a note, click a note to delete it, drag it to move it, drag its right
-    edge for its length, right-click it for a roll. Drag in the strip below for velocity. Click a key
-    to hear it.</div>
+  <div id="ghelp">Click an empty step to add a note; click a note to select it (Shift: more), or drag
+    across empty steps to box-select. Drag selected notes to move them, a right edge for length,
+    right-click for a roll, double-click or Delete to remove. Cmd+C / Cmd+V pastes at the pointer,
+    Cmd+D duplicates after, Cmd+A selects all. Drag in the strip below for velocity. Click a key to
+    hear it.</div>
 </section>
 <div id="rollmenu" hidden></div>
 <div id="engines"></div>
@@ -1262,6 +1264,8 @@ let gt = 0;                // the track shown
 let notes = [];            // its notes: {tick, len, note, vel, roll}
 let pos = -1;              // its playhead, -1 = none
 let selected = null;       // the last note touched
+let sel = new Set();       // the notes selected (selected is one of them)
+let clip = null;           // copied notes: {notes: [{dt, note, len, vel, roll}], start, span}
 let drag = null;           // what the mouse is doing
 let lastEdit = 0;          // when the last edit was sent
 let rereadTimer = null;
@@ -1312,6 +1316,7 @@ async function gridStart() {
 async function showTrack(t) {
   gt = t;
   selected = null;
+  sel = new Set();
   send([0x14, t]);
   pos = -1;
   await readInfo(t);
@@ -1339,6 +1344,8 @@ async function reread() {
       notes = got;
       // Keep the selection on the same note, now a fresh copy.
       selected = selected && notes.find((n) => n.tick === selected.tick && n.note === selected.note) || null;
+      const keys = new Set([...sel].map((n) => n.tick + ":" + n.note));
+      sel = new Set(notes.filter((n) => keys.has(n.tick + ":" + n.note)));
     }
   } catch (e) {}
   buildTabs();
@@ -1547,15 +1554,24 @@ function drawRoll() {
         const seg = inf.step * k / n.roll;
         for (let i = 1; i < n.roll && i * seg < w; i++) g.fillRect(x0 + i * seg, y + 3, 1, RH - 7);
       }
-      if (n === selected) { g.strokeStyle = "#fff"; g.strokeRect(x0 + 0.5, y + 1.5, w - 1, RH - 4); }
+      if (sel.has(n)) { g.strokeStyle = "#fff"; g.lineWidth = 1.5; g.strokeRect(x0 + 0.75, y + 1.75, w - 1.5, RH - 4.5); g.lineWidth = 1; }
     }
   }
   // Where a dragged note would land.
   if (drag && drag.mode === "move" && drag.moved) {
-    const n = drag.note, r = noteRow(n.note) + drag.drow;
     g.strokeStyle = "#fff"; g.setLineDash([3, 3]);
-    g.strokeRect(x(n.tick + drag.dtick) + 0.5, RULER + r * RH - sy + 1.5, Math.max(3, n.len * k - 1), RH - 4);
+    for (const n of drag.group) {
+      const r = noteRow(n.note) + drag.drow;
+      const t = ((n.tick + drag.dtick) % L + L) % L;
+      g.strokeRect(x(t) + 0.5, RULER + r * RH - sy + 1.5, Math.max(3, (drum() ? inf.step : n.len) * k - 1), RH - 4);
+    }
     g.setLineDash([]);
+  }
+  if (drag && drag.mode === "box" && drag.moved) {
+    const bx0 = x(Math.min(drag.t0, drag.t1)), bx1 = x(Math.max(drag.t0, drag.t1));
+    const by0 = RULER + Math.min(drag.r0, drag.r1) * RH - sy, by1 = RULER + (Math.max(drag.r0, drag.r1) + 1) * RH - sy;
+    g.fillStyle = "#ffffff14"; g.fillRect(bx0, by0, bx1 - bx0, by1 - by0);
+    g.strokeStyle = "#fff"; g.setLineDash([4, 3]); g.strokeRect(bx0 + 0.5, by0 + 0.5, bx1 - bx0, by1 - by0); g.setLineDash([]);
   }
   // The playhead.
   if (pos >= 0 && x(pos) >= KEYW) { g.fillStyle = "#fff"; g.fillRect(x(pos), RULER, 1.5, H - RULER); }
@@ -1604,8 +1620,8 @@ function drawVel() {
     const px = KEYW + n.tick * k - sx;
     if (px < KEYW || px > W) continue;
     const h = (H - 10) * n.vel / 127;
-    g.fillStyle = n === selected ? "#fff" : accent;
-    g.globalAlpha = n === selected ? 1 : 0.8;
+    g.fillStyle = sel.has(n) ? "#fff" : accent;
+    g.globalAlpha = sel.has(n) ? 1 : 0.8;
     g.fillRect(px, H - h, 4, h);
     g.globalAlpha = 1;
   }
@@ -1688,6 +1704,25 @@ function hit(w) {
   return null;
 }
 
+// Big edits (a paste, a group moved or deleted) go out a few at a time:
+// the Pod queues 16 requests.
+const paced = [];
+let pacing = null;
+function sendPaced(body) {
+  paced.push(body);
+  lastEdit = performance.now();
+  if (!pacing) pacing = setInterval(() => {
+    for (let k = 0; k < 6 && paced.length; k++) send(paced.shift());
+    lastEdit = performance.now();
+    if (!paced.length) { clearInterval(pacing); pacing = null; }
+  }, 15);
+}
+const stepAt = (x) => Math.floor(x / scale() / info().step) * info().step;
+
+// The mouse, as DAW piano rolls: a click selects a note (Shift: adds or
+// removes it), a drag moves the selection, a right edge drags lengths, a
+// double-click deletes; on an empty step a click adds a note and a drag
+// draws a box that selects what it covers (Shift: adds to it).
 roll.addEventListener("mousedown", (e) => {
   if (e.button !== 0 || !info()) return;
   const w = where(e);
@@ -1696,72 +1731,196 @@ roll.addEventListener("mousedown", (e) => {
   const note = rowNote(w.row);
   if (w.inKeys) { send([0x1F, gt, note]); return; }
   e.preventDefault();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   const h = hit(w);
   if (h) {
+    if (e.shiftKey && !h.edge) {
+      sel.has(h.n) ? sel.delete(h.n) : sel.add(h.n);
+      selected = h.n;
+      draw();
+      return;
+    }
+    const wasSel = sel.has(h.n);
+    if (!wasSel) sel = new Set([h.n]);
     selected = h.n;
-    if (h.edge) roll.style.cursor = "ew-resize";
-    drag = h.edge ? { mode: "len", note: h.n, len0: h.n.len }
-                  : { mode: "move", note: h.n, x0: w.x, row0: w.row, dtick: 0, drow: 0, moved: false };
+    if (h.edge) {
+      roll.style.cursor = "ew-resize";
+      const group = [...sel].filter(() => !drum());
+      drag = { mode: "len", note: h.n, group, len0: new Map(group.map((n) => [n, n.len])) };
+    } else
+      drag = { mode: "move", note: h.n, group: [...sel], x0: w.x, row0: w.row, dtick: 0, drow: 0, moved: false, wasSel };
   } else {
-    const inf = info();
-    const tick = Math.floor(w.x / scale() / inf.step) * inf.step;
-    if (tick < 0 || tick >= inf.len) return;
-    const n = { tick, len: drum() ? inf.step / 2 : inf.step, note, vel: 100, roll: 1 };
-    notes.push(n);
-    selected = n;
-    sendSoon("add" + tick + ":" + note, [0x18, gt, ...at(n), 100, ...n21(n.len)]);
+    const t = stepAt(w.x);
+    if (t < 0 || t >= info().len) return;
+    drag = { mode: "box", x0: w.x, t0: t, t1: t + info().step, r0: w.row, r1: w.row, note, moved: false,
+             keep: e.shiftKey ? new Set(sel) : new Set() };
   }
   draw();
 });
 
 // Over a note's right edge the pointer shows it drags the length.
+let hover = null; // where the pointer last was over the grid (Paste goes there)
 roll.addEventListener("mousemove", (e) => {
-  if (drag) return;
   const w = info() && where(e);
-  const h = w && !w.inRuler && !w.inKeys && w.row >= 0 && w.row < rows() && hit(w);
+  const onGrid = w && !w.inRuler && !w.inKeys && w.row >= 0 && w.row < rows();
+  if (onGrid) hover = w;
+  if (drag) return;
+  const h = onGrid && hit(w);
   roll.style.cursor = h && h.edge ? "ew-resize" : "";
 });
 
 window.addEventListener("mousemove", (e) => {
-  if (!drag || !drag.note) return;
-  const w = where(e) || { x: e.clientX - roll.getBoundingClientRect().left - KEYW + roll.scrollLeft, row: drag.row0 };
+  if (!drag || (drag.mode !== "len" && drag.mode !== "move" && drag.mode !== "box")) return;
+  const r = roll.getBoundingClientRect();
+  const w = where(e) || { x: e.clientX - r.left - KEYW + roll.scrollLeft,
+                          row: Math.floor((e.clientY - r.top + roll.scrollTop - RULER) / RH) };
   const inf = info(), k = scale();
   if (drag.mode === "len") {
-    const end = Math.round((drag.note.tick + (w.x / k - drag.note.tick)) / inf.step) * inf.step;
-    drag.note.len = Math.max(drum() ? inf.step / 2 : inf.step, Math.min(inf.len, end - drag.note.tick));
+    // Every selected note's end moves by the same steps.
+    // None runs into the next note of its pitch: the Pod keeps a note as
+    // its start and end, and two of one pitch overlapping get mixed up.
+    const n = drag.note, end = Math.round(w.x / k / inf.step) * inf.step;
+    const dl = Math.max(inf.step, Math.min(inf.len, end - n.tick)) - drag.len0.get(n);
+    for (const x of drag.group)
+      x.len = Math.max(Math.min(inf.step, roomOf(x)), Math.min(inf.len, roomOf(x), drag.len0.get(x) + dl));
   } else if (drag.mode === "move") {
-    const steps = Math.round((w.x - drag.x0) / k / inf.step);
-    drag.dtick = steps * inf.step;
-    drag.drow = Math.max(-noteRow(drag.note.note), Math.min(rows() - 1 - noteRow(drag.note.note), w.row - drag.row0));
+    drag.dtick = Math.round((w.x - drag.x0) / k / inf.step) * inf.step;
+    // Every note stays on the grid's rows.
+    const rowsOf = drag.group.map((n) => noteRow(n.note));
+    drag.drow = Math.max(-Math.min(...rowsOf), Math.min(rows() - 1 - Math.max(...rowsOf), w.row - drag.row0));
     if (drag.dtick || drag.drow) drag.moved = true;
+  } else {
+    if (Math.abs(w.x - drag.x0) > 4 || w.row !== drag.r0) drag.moved = true;
+    const t = Math.max(0, Math.min(inf.len, stepAt(w.x)));
+    drag.t1 = t >= drag.t0 ? t + inf.step : t;
+    drag.r1 = Math.max(0, Math.min(rows() - 1, w.row));
+    // What the box covers: a note any of which lies inside it.
+    const t0 = Math.min(drag.t0, drag.t1), t1 = Math.max(drag.t0, drag.t1);
+    const ra = Math.min(drag.r0, drag.r1), rb = Math.max(drag.r0, drag.r1);
+    sel = new Set(drag.keep);
+    for (const n of notes) {
+      const row = noteRow(n.note);
+      if (row < ra || row > rb) continue;
+      if (pieces(n).some(([a, b]) => a < t1 && b > t0)) sel.add(n);
+    }
   }
   draw();
 });
 
+// How long a note can be: up to the next note of its pitch (round the
+// pattern's end), or the whole pattern if it's the only one.
+function roomOf(n) {
+  const L = info().len;
+  let room = L;
+  for (const x of notes) if (x !== n && x.note === n.note) room = Math.min(room, ((x.tick - n.tick) % L + L) % L || L);
+  return room;
+}
+
+// Moves of many notes go in an order where none lands on one still to
+// move (the Pod refuses a move onto a note).
+function moveNotes(group, dtick, dnote) {
+  const L = info().len;
+  const order = [...group].sort((a, b) => (b.tick - a.tick) * Math.sign(dtick || 1) || (b.note - a.note) * Math.sign(dnote || 1));
+  const moving = new Set(group);
+  for (const n of order) {
+    const tick = ((n.tick + dtick) % L + L) % L, note = n.note + dnote;
+    moving.delete(n);
+    if (note < 0 || note > 127) continue;
+    if (notes.some((x) => x !== n && x.tick === tick && x.note === note && !moving.has(x))) continue;
+    sendPaced([0x1D, gt, ...at(n), ...n21(tick), note]);
+    n.tick = tick; n.note = note;
+  }
+}
+
 window.addEventListener("mouseup", () => {
   if (!drag) return;
-  const d = drag, n = d.note, inf = info();
+  const d = drag, inf = info();
   drag = null;
   if (d.mode === "len") {
-    if (n.len !== d.len0) sendSoon("len" + n.tick + ":" + n.note, [0x1B, gt, ...at(n), ...n21(n.len)]);
+    for (const n of d.group) if (n.len !== d.len0.get(n)) sendPaced([0x1B, gt, ...at(n), ...n21(n.len)]);
   } else if (d.mode === "move") {
-    if (!d.moved) { // a click: delete it
-      notes = notes.filter((x) => x !== n);
-      selected = null;
-      sendSoon("del" + n.tick + ":" + n.note, [0x19, gt, ...at(n)]);
-    } else {
-      const tick = ((n.tick + d.dtick) % inf.len + inf.len) % inf.len;
-      const note = rowNote(noteRow(n.note) + d.drow);
-      if (!notes.some((x) => x !== n && x.tick === tick && x.note === note)) {
-        send([0x1D, gt, ...at(n), ...n21(tick), note]);
-        lastEdit = performance.now();
-        n.tick = tick; n.note = note;
-      }
-    }
+    if (!d.moved) { if (d.wasSel) sel = new Set([d.note]); } // a click: just that note
+    else moveNotes(d.group, d.dtick, rowNote(noteRow(d.note.note) + d.drow) - d.note.note);
+  } else if (d.mode === "box" && !d.moved) {
+    // A click on an empty step: a note there, selected.
+    const n = { tick: d.t0, len: drum() ? inf.step / 2 : inf.step, note: d.note, vel: 100, roll: 1 };
+    notes.push(n);
+    selected = n;
+    sel = new Set([n]);
+    sendSoon("add" + n.tick + ":" + n.note, [0x18, gt, ...at(n), 100, ...n21(n.len)]);
   } else if (d.mode === "vel") {
     for (const x of d.targets) sendSoon("vel" + x.tick + ":" + x.note, [0x1A, gt, ...at(x), x.vel]);
   }
   draw();
+});
+
+// Double-click a note: it goes.
+roll.addEventListener("dblclick", (e) => {
+  const w = info() && where(e);
+  const h = w && !w.inKeys && hit(w);
+  if (h) deleteNotes([h.n]);
+});
+function deleteNotes(list) {
+  for (const n of list) { sendPaced([0x19, gt, ...at(n)]); sel.delete(n); }
+  const gone = new Set(list);
+  notes = notes.filter((n) => !gone.has(n));
+  if (gone.has(selected)) selected = null;
+  draw();
+}
+
+// Pasting: notes added from `tick` on, `dnote` semitones moved (each roll
+// set after its note), then selected.
+function addNotes(list, tick, dnote) {
+  const L = info().len, added = [];
+  for (const c of list) {
+    const t = ((tick + c.dt) % L + L) % L, note = c.note + dnote;
+    if (note < 0 || note > 127 || noteRow(note) < 0 || noteRow(note) >= rows()) continue;
+    if (notes.some((x) => x.tick === t && x.note === note)) continue;
+    const n = { tick: t, len: c.len, note, vel: c.vel, roll: c.roll };
+    sendPaced([0x18, gt, ...at(n), n.vel, ...n21(n.len)]);
+    if (n.roll > 1) sendPaced([0x1C, gt, ...at(n), n.roll]);
+    notes.push(n);
+    added.push(n);
+  }
+  sel = new Set(added);
+  selected = added[0] || null;
+  draw();
+}
+function copySel() {
+  if (!sel.size) return null;
+  const list = [...sel].sort((a, b) => a.tick - b.tick || a.note - b.note);
+  const t0 = list[0].tick, step = info().step;
+  const end = Math.max(...list.map((n) => n.tick + (drum() ? step : n.len)));
+  return { notes: list.map((n) => ({ dt: n.tick - t0, note: n.note, len: n.len, vel: n.vel, roll: n.roll })),
+           start: t0, span: Math.ceil((end - t0) / step) * step };
+}
+
+// The keys, while the grid is shown and nothing's being typed or nudged:
+// Delete, Cmd+A, Cmd+C, Cmd+X, Cmd+V (at the pointer), Cmd+D (straight
+// after the selection), Escape.
+document.addEventListener("keydown", (e) => {
+  if (view !== "gridview" || !info()) return;
+  const act = document.activeElement;
+  if (act && (/INPUT|SELECT|TEXTAREA/.test(act.tagName) || act.classList.contains("slider"))) return;
+  const cmd = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
+  if ((e.key === "Delete" || e.key === "Backspace") && sel.size) { e.preventDefault(); deleteNotes([...sel]); }
+  else if (cmd && key === "a") { e.preventDefault(); sel = new Set(notes.filter((n) => n.tick < info().len)); draw(); }
+  else if (cmd && (key === "c" || key === "x") && sel.size) {
+    e.preventDefault();
+    clip = copySel();
+    if (key === "x") deleteNotes([...sel]);
+  } else if (cmd && key === "v" && clip) {
+    e.preventDefault();
+    // The first note lands on the step and (piano roll) the row under the
+    // pointer; on a drum track each keeps its pad.
+    const tick = hover ? Math.max(0, stepAt(hover.x)) : 0;
+    const dnote = drum() || !hover ? 0 : rowNote(hover.row) - clip.notes[0].note;
+    addNotes(clip.notes, tick, dnote);
+  } else if (cmd && key === "d" && sel.size) {
+    e.preventDefault();
+    const c = copySel();
+    addNotes(c.notes, c.start + c.span, 0);
+  } else if (e.key === "Escape" && sel.size) { sel = new Set(); draw(); }
 });
 
 // Right-click: the note's roll.
@@ -1772,6 +1931,7 @@ roll.addEventListener("contextmenu", (e) => {
   const w = where(e);
   const h = w && !w.inKeys && hit(w);
   if (!h) { closeMenu(); return; }
+  if (!sel.has(h.n)) sel = new Set([h.n]);
   selected = h.n;
   draw();
   menu.textContent = "";
@@ -1783,8 +1943,7 @@ roll.addEventListener("contextmenu", (e) => {
     b.textContent = c === 1 ? "Off" : "×" + c;
     b.classList.toggle("on", h.n.roll === c);
     b.addEventListener("click", () => {
-      h.n.roll = c;
-      sendSoon("roll" + h.n.tick + ":" + h.n.note, [0x1C, gt, ...at(h.n), c]);
+      for (const n of sel) { n.roll = c; sendPaced([0x1C, gt, ...at(n), c]); }
       closeMenu();
       draw();
     });
@@ -1804,7 +1963,8 @@ velwrap.addEventListener("mousedown", (e) => {
   const r = velwrap.getBoundingClientRect();
   const x = e.clientX - r.left - KEYW + roll.scrollLeft, k = scale();
   let targets;
-  if (selected && Math.abs(selected.tick * k + 2 - x) <= 6) targets = [selected];
+  const onSel = [...sel].find((n) => Math.abs(n.tick * k + 2 - x) <= 6);
+  if (onSel) targets = [...sel];
   else {
     let best = null;
     for (const n of notes) if (n.tick < info().len && (best === null || Math.abs(n.tick * k - x) < Math.abs(best * k - x))) best = n.tick;
@@ -1812,14 +1972,17 @@ velwrap.addEventListener("mousedown", (e) => {
     targets = notes.filter((n) => n.tick === best);
   }
   e.preventDefault();
-  drag = { mode: "vel", targets, top: r.top, h: r.height };
+  // Several selected: each moves by the same amount from where it was.
+  drag = { mode: "vel", targets, top: r.top, h: r.height, rel: targets.length > 1 && !!onSel, y0: e.clientY,
+           base: new Map(targets.map((n) => [n, n.vel])) };
   setVel(e);
 });
 function setVel(e) {
   const v = Math.max(1, Math.min(127, Math.round((1 - (e.clientY - drag.top - 10) / (drag.h - 10)) * 127)));
+  const dv = Math.round((drag.y0 - e.clientY) / (drag.h - 10) * 127);
   for (const n of drag.targets) {
-    n.vel = v;
-    sendSoon("vel" + n.tick + ":" + n.note, [0x1A, gt, ...at(n), v]);
+    n.vel = drag.rel ? Math.max(1, Math.min(127, drag.base.get(n) + dv)) : v;
+    sendSoon("vel" + n.tick + ":" + n.note, [0x1A, gt, ...at(n), n.vel]);
   }
   draw();
 }
