@@ -41,6 +41,19 @@ that deliberately differ from the original pedal's behaviour.
   in code — `display.Init(disp_cfg)` just works. Default I2C address is
   0x3C; if your module is silent, it's very likely a 0x3D module — there's
   a commented-out line in `main.cpp` to switch it.
+- Each frame goes to the OLED in one DMA transfer (`pod_oled.h`): the
+  panel is put in horizontal addressing at start-up, so a frame is the
+  data control byte and all 1024 bytes in a single I2C write, ~23 ms on
+  the bus at 400 kHz with the CPU free. libDaisy's own driver sends every
+  byte as its own blocking transaction (~90 ms a frame, the main loop
+  waiting throughout), and under a heavy audio load each gap between
+  those 1024 transactions stretched, so the screen crawled exactly when
+  the Groovebox was busiest. The buffer must be in D2 SRAM
+  (`DMA_BUFFER_MEM_SECTION` at file scope: on a static class member the
+  attribute was dropped, the buffer landed in cached AXI SRAM and the DMA
+  sent a blank screen). Unchanged frames aren't sent, a frame still on
+  the bus is finished before the next, and `Ui::Update()` redraws by the
+  clock (~30 Hz), not every Nth main-loop pass.
 - Because the OLED is I2C, the header's SPI1 pins (D7/D8/D9/D10) are
   entirely free, along with D14 and the two spare ADC pins D16/D22, if you
   ever want to add something else.

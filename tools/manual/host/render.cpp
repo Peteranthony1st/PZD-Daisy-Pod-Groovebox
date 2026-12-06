@@ -296,9 +296,10 @@ int main(int argc, char** argv)
         }
         else if(c == "shot")
         {
-            // The UI redraws every 20th update: run 20, clock still.
-            for(int i = 0; i < 20; i++)
-                ui.Update(UiControlEvents());
+            // The UI redraws ~30 times a second by the clock: one more
+            // update a redraw's interval on, so the picture is current.
+            System::now_ms += 40;
+            ui.Update(UiControlEvents());
             Save(std::string(argv[2]) + "/" + a + ".pbm");
         }
         else

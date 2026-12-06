@@ -2516,7 +2516,11 @@ class Ui
     // UI state (ParkSampleFace()) -- nothing is reloaded.
     void SwitchSampleSynthMode(SampleSynthMode target);
 
-    uint32_t draw_counter_ = 0; // throttles the (slow, blocking-I2C) OLED redraw
+    // The OLED redraw, at a steady ~30 Hz (Update() runs every main-loop
+    // pass, however long that takes).
+    static constexpr uint32_t kDrawIntervalMs = 33;
+    uint32_t                  last_draw_ms_   = 0;
+    void RedrawSoon() { last_draw_ms_ = System::GetNow() - kDrawIntervalMs; }
     // Power-on splash, see DrawSplash(). Long enough to read, short
     // enough not to feel like waiting on every power-cycle.
     static constexpr uint32_t kSplashMs = 1500;

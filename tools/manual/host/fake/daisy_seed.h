@@ -25,9 +25,21 @@ class System
     static uint32_t GetNow() { return now_ms; }
     static uint32_t GetUs() { return now_ms * 1000u; }
     static uint32_t GetTick() { return now_ms * 200000u; }
-    static void     Delay(uint32_t ms) { now_ms += ms; }
+    // On the Pod, the 1 kHz control interrupt runs during a wait (a
+    // Performance load waits for it to clear the MIDI tracks): a program
+    // driving the renderer can do that work here, once a millisecond.
+    static void Delay(uint32_t ms)
+    {
+        for(uint32_t i = 0; i < ms; i++)
+        {
+            now_ms++;
+            if(on_ms)
+                on_ms();
+        }
+    }
     static void     DelayUs(uint32_t) {}
     static uint32_t now_ms;
+    static inline void (*on_ms)() = nullptr;
 };
 
 class Switch

@@ -319,11 +319,11 @@ void Ui::Update(const UiControlEvents& events)
             return;
         }
         splash_active_ = false;
-        draw_counter_  = 20; // redraw straight away below
+        RedrawSoon(); // straight away below
         if(pressed)
         {
             Draw();
-            draw_counter_ = 0;
+            last_draw_ms_ = System::GetNow();
             return;
         }
     }
@@ -388,15 +388,12 @@ void Ui::Update(const UiControlEvents& events)
         live_fx_->SetEngaged(live_fx_latched_
                              || (screen_ == Screen::LiveFx && pod_->button2.Pressed()));
 
-    // The OLED redraw is a blocking I2C transfer of ~1KB -- a few
-    // milliseconds. Throttled to ~30Hz here; Update() is expected to be
-    // called at roughly 500Hz-1kHz from main()'s loop (see main.cpp), so
-    // redrawing every 20th call keeps the screen responsive without
-    // hogging the I2C bus or the main loop.
-    draw_counter_++;
-    if(draw_counter_ >= 20)
+    // The OLED redraw, ~30 times a second by the clock (the frame goes out
+    // by DMA, see pod_oled.h), so it keeps its pace however busy the
+    // main loop is.
+    if(System::GetNow() - last_draw_ms_ >= kDrawIntervalMs)
     {
-        draw_counter_ = 0;
+        last_draw_ms_ = System::GetNow();
         Draw();
     }
 }
@@ -461,7 +458,7 @@ bool Ui::UpdateSaver(const UiControlEvents& ev)
     {
         SetSaver(Saver::Awake);
         saver_swallow_ = true;
-        draw_counter_  = 20; // redraw straight away
+        RedrawSoon();
         return true;
     }
     // Dim after the timeout, off a minute after that.

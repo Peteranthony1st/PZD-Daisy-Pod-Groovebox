@@ -873,7 +873,13 @@ habits keep headroom on your side:
 (six MIDI tracks, six scenes, a three-minute song): load it from
 `Global:Perf` and tap B1 on the Song page to hear one. `PERF002` is a
 second, built around the sidechain: an 808 kick ducking a Supersaw pad and
-a DXD-A part at 124 BPM. To make your own:
+a DXD-A part at 124 BPM. `PERF003` shows off the Supersaw (an arpeggiated
+Euphoric Pluck over a 909 beat) and `PERF004` both Dexed engines (an
+electric piano and bells, split across the keyboard) and `PERF005` the
+Ensemble and Organ (a soul groove with organ comping and string-machine
+chords) `PERF006` Grains (piano chords as a cloud of grains) and `PERF007` the
+samplers (a boom bap break with sampled piano): load one and tap B1 on each of its MIDI tracks on Home. To make
+your own:
 1. Record a few audio tracks, then MIDI tracks (rotate past A4 to M1,
    hold B1, play). Click into a track to set its length, quantise or
    grid, and on its Patt page copy patterns into variations.
