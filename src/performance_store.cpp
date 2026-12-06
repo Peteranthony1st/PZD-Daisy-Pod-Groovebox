@@ -120,9 +120,24 @@ static uint8_t DSY_SDRAM_BSS g_decode_raw_buf[kAudioDecodeChunkSamples * 2 * 4];
 // one of those old 4-letter engine codes had no relationship to what's
 // shown on screen; "custom" alone stays untouched since MicroDexed
 // Touch itself scans for that exact folder name (see ExportFilename()).
+// The demos' names, read from PERFORMANCES/DEMOS/ by ListSlotGroups()
+// (sorted, without ".DAT"): demo i is slot number kDemoRef + i.
+static char g_demo_names[kMaxDemos][48];
+static int  g_demo_count = 0;
+
+// Earlier saves (1..kMaxSlots) loose in the folder, banks in BANKn/, the
+// demos by name in DEMOS/.
 void SlotFilename(int slot, char* out, size_t out_size)
 {
-    snprintf(out, out_size, "PERFORMANCES/PERF%03d.DAT", slot);
+    if(IsDemoRef(slot))
+    {
+        const int i = slot - kDemoRef;
+        snprintf(out, out_size, "PERFORMANCES/DEMOS/%s.DAT", i < g_demo_count ? g_demo_names[i] : "?");
+    }
+    else if(RefBank(slot) > 0)
+        snprintf(out, out_size, "PERFORMANCES/BANK%d/PERF%03d.DAT", RefBank(slot), slot % kBankRef);
+    else
+        snprintf(out, out_size, "PERFORMANCES/PERF%03d.DAT", slot);
 }
 
 // Own subfolder/numbering, same reasoning as SlotFilename()'s own split
@@ -837,15 +852,168 @@ int NextFreeSlotFolder(const char* folder, const char* prefix, int min_slot, int
 }
 } // namespace
 
-int ListSlots(int* out_slots, int max_out)
+// --- Performance and snapshot folders -----------------------------------
+// Both keep their saves in banks of kBankSize (BANK1/, BANK2/, ...), with
+// anything loose in the folder itself from before banks shown as Earlier.
+// Performances also have DEMOS/, read only, its files by name.
+namespace
 {
-    return ListSlotFolder("PERFORMANCES", "PERF", 1, kMaxSlots, out_slots, max_out);
+const char* KindRoot(bool snaps) { return snaps ? "SNAPSHOTS" : "PERFORMANCES"; }
+const char* KindPrefix(bool snaps) { return snaps ? "SNAP" : "PERF"; }
+
+// One folder's saves, as slot numbers, ascending. 0 for none or a read
+// error (error set).
+int ListGroup(bool snaps, int group, int* out, int max_out)
+{
+    if(!card_ready)
+        return 0;
+    if(group == kGroupDemos)
+    {
+        int n = 0;
+        for(int i = 0; i < g_demo_count && n < max_out; i++)
+            out[n++] = kDemoRef + i;
+        return n;
+    }
+    if(group == kGroupEarlier)
+        return ListSlotFolder(KindRoot(snaps), KindPrefix(snaps), 1, kMaxSlots, out, max_out);
+    char folder[32];
+    snprintf(folder, sizeof(folder), "%s/BANK%d", KindRoot(snaps), group);
+    const int n = ListSlotFolder(folder, KindPrefix(snaps), 1, kBankSize, out, max_out);
+    for(int i = 0; i < n; i++)
+        out[i] += group * kBankRef;
+    return n;
 }
 
-int NextFreeSlot()
+// The demos' names, sorted.
+void ScanDemos()
 {
-    return NextFreeSlotFolder("PERFORMANCES", "PERF", 1, kMaxSlots);
+    g_demo_count = 0;
+    static DIR     dir;
+    static FILINFO fno;
+    if(f_opendir(&dir, "PERFORMANCES/DEMOS") != FR_OK)
+        return;
+    while(g_demo_count < kMaxDemos && f_readdir(&dir, &fno) == FR_OK && fno.fname[0] != 0)
+    {
+        if(fno.fattrib & AM_DIR)
+            continue;
+        const size_t len = strlen(fno.fname);
+        if(len < 5 || len - 4 >= sizeof(g_demo_names[0]) || strcasecmp(fno.fname + len - 4, ".DAT") != 0)
+            continue;
+        memcpy(g_demo_names[g_demo_count], fno.fname, len - 4);
+        g_demo_names[g_demo_count][len - 4] = 0;
+        g_demo_count++;
+    }
+    f_closedir(&dir);
+    // Insertion sort: a handful of names.
+    for(int i = 1; i < g_demo_count; i++)
+        for(int j = i; j > 0 && strcasecmp(g_demo_names[j - 1], g_demo_names[j]) > 0; j--)
+        {
+            char t[sizeof(g_demo_names[0])];
+            memcpy(t, g_demo_names[j], sizeof(t));
+            memcpy(g_demo_names[j], g_demo_names[j - 1], sizeof(t));
+            memcpy(g_demo_names[j - 1], t, sizeof(t));
+        }
 }
+
+int ListGroups(bool snaps, int* out_groups, int* out_counts, int max_out)
+{
+    int n   = 0;
+    auto add = [&](int group) {
+        static int scratch[kMaxSlots];
+        const int  count = ListGroup(snaps, group, scratch, kMaxSlots);
+        if(count > 0 && n < max_out)
+        {
+            out_groups[n] = group;
+            out_counts[n] = count;
+            n++;
+        }
+    };
+    if(!snaps)
+    {
+        ScanDemos();
+        add(kGroupDemos);
+    }
+    add(kGroupEarlier);
+    for(int b = 1; b <= kBanks; b++)
+        add(b);
+    return n;
+}
+
+int ListAll(bool snaps, int* out, int max_out)
+{
+    int n = ListGroup(snaps, kGroupEarlier, out, max_out);
+    for(int b = 1; b <= kBanks && n < max_out; b++)
+        n += ListGroup(snaps, b, out + n, max_out - n);
+    return n;
+}
+
+// The first free place in the banks (a new bank when one fills), or -1.
+int NextFree(bool snaps)
+{
+    if(!card_ready)
+        return -1;
+    for(int b = 1; b <= kBanks; b++)
+    {
+        char folder[32];
+        snprintf(folder, sizeof(folder), "%s/BANK%d", KindRoot(snaps), b);
+        const int i = NextFreeSlotFolder(folder, KindPrefix(snaps), 1, kBankSize);
+        if(i > 0)
+            return b * kBankRef + i;
+        if(GetLastError()[0] != '\0')
+            return -1; // couldn't read it: never guess
+    }
+    return -1;
+}
+
+// The folder a save goes into, made if it isn't there yet.
+bool MakeFolderFor(bool snaps, int slot)
+{
+    FRESULT fr = f_mkdir(KindRoot(snaps));
+    if(fr == FR_OK || fr == FR_EXIST)
+    {
+        if(RefBank(slot) == 0)
+            return true;
+        char folder[32];
+        snprintf(folder, sizeof(folder), "%s/BANK%d", KindRoot(snaps), RefBank(slot));
+        fr = f_mkdir(folder);
+        if(fr == FR_OK || fr == FR_EXIST)
+            return true;
+    }
+    SetError("mkdir", fr);
+    return false;
+}
+} // namespace
+
+bool ValidSlot(int slot)
+{
+    if(IsDemoRef(slot))
+        return slot - kDemoRef < kMaxDemos;
+    const int b = RefBank(slot);
+    if(b > 0)
+        return b <= kBanks && slot % kBankRef >= 1 && slot % kBankRef <= kBankSize;
+    return slot >= 1 && slot <= kMaxSlots;
+}
+
+int GroupOf(int slot) { return IsDemoRef(slot) ? kGroupDemos : RefBank(slot); }
+
+const char* DemoName(int slot)
+{
+    const int i = slot - kDemoRef;
+    return i >= 0 && i < g_demo_count ? g_demo_names[i] : "?";
+}
+
+int ListSlots(int* out_slots, int max_out) { return ListAll(false, out_slots, max_out); }
+int ListSlotGroups(int* out_groups, int* out_counts, int max_out)
+{
+    return ListGroups(false, out_groups, out_counts, max_out);
+}
+int ListSlotsIn(int group, int* out_slots, int max_out) { return ListGroup(false, group, out_slots, max_out); }
+int NextFreeSlot() { return NextFree(false); }
+int ListSnapshotGroups(int* out_groups, int* out_counts, int max_out)
+{
+    return ListGroups(true, out_groups, out_counts, max_out);
+}
+int ListSnapshotsIn(int group, int* out_slots, int max_out) { return ListGroup(true, group, out_slots, max_out); }
 
 // -- SD MGMT: generic delete/duplicate, shared by every category below --
 
@@ -951,12 +1119,12 @@ void CompactSlotsAfterDelete(int  deleted_slot,
     int target = deleted_slot;
     for(int src = deleted_slot + 1; src <= max_slot; src++)
     {
-        char    src_name[24];
+        char    src_name[48];
         FILINFO fno;
         filename_fn(src, src_name, sizeof(src_name));
         if(f_stat(src_name, &fno) != FR_OK)
             continue; // gap here -- nothing to shift down (yet)
-        char dst_name[24];
+        char dst_name[48];
         filename_fn(target, dst_name, sizeof(dst_name));
         f_rename(src_name, dst_name);
         if(loaded_slot_inout && *loaded_slot_inout == src)
@@ -965,17 +1133,23 @@ void CompactSlotsAfterDelete(int  deleted_slot,
     }
 }
 
+// The last slot number a save's folder can hold (gaps close up to it).
+static int GroupLastSlot(int slot)
+{
+    return RefBank(slot) > 0 ? RefBank(slot) * kBankRef + kBankSize : kMaxSlots;
+}
+
 bool DeleteSlot(int slot, int* loaded_slot_inout)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSlots)
+    if(!card_ready || !ValidSlot(slot) || IsDemoRef(slot))
         return false;
-    char fname[32];
+    char fname[48];
     SlotFilename(slot, fname, sizeof(fname));
     if(!DeleteFileGeneric(fname))
         return false;
     if(loaded_slot_inout && *loaded_slot_inout == slot)
         *loaded_slot_inout = -1;
-    CompactSlotsAfterDelete(slot, kMaxSlots, SlotFilename, loaded_slot_inout);
+    CompactSlotsAfterDelete(slot, GroupLastSlot(slot), SlotFilename, loaded_slot_inout);
     return true;
 }
 
@@ -984,9 +1158,9 @@ bool DuplicateSlot(int slot, int* out_new_slot, ProgressFn on_progress)
     if(!out_new_slot)
         return false;
     *out_new_slot = -1;
-    if(!card_ready || slot < 1 || slot > kMaxSlots)
+    if(!card_ready || !ValidSlot(slot))
         return false;
-    char    src[32];
+    char    src[48];
     FILINFO fno;
     SlotFilename(slot, src, sizeof(src));
     if(f_stat(src, &fno) != FR_OK)
@@ -995,12 +1169,12 @@ bool DuplicateSlot(int slot, int* out_new_slot, ProgressFn on_progress)
         return false;
     }
     int new_slot = NextFreeSlot();
-    if(new_slot < 0)
+    if(new_slot < 0 || !MakeFolderFor(false, new_slot))
     {
         SetError("dupslot", FR_OK);
         return false;
     }
-    char dst[32];
+    char dst[48];
     SlotFilename(new_slot, dst, sizeof(dst));
     if(!CopyFileChunked(src, dst, on_progress))
         return false;
@@ -1486,18 +1660,14 @@ bool Save(int                slot,
           const PerformanceExtrasOut* extras,
           ProgressFn         on_progress)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSlots)
+    if(!card_ready || !ValidSlot(slot) || IsDemoRef(slot)) // the demos are read only
         return false;
 
-    char fname[32];
+    char fname[48];
     SlotFilename(slot, fname, sizeof(fname));
 
-    FRESULT mkdir_res = f_mkdir("PERFORMANCES");
-    if(mkdir_res != FR_OK && mkdir_res != FR_EXIST)
-    {
-        SetError("mkdir", mkdir_res);
+    if(!MakeFolderFor(false, slot))
         return false;
-    }
 
     // FIL/FileHeader/LayerHeader are `static` here rather than ordinary
     // locals on purpose: this project's stack lives in DTCMRAM (see
@@ -1669,10 +1839,10 @@ bool Load(int          slot,
           PerformanceExtrasIn* extras,
           ProgressFn   on_progress)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSlots)
+    if(!card_ready || !ValidSlot(slot))
         return false;
 
-    char fname[32];
+    char fname[48];
     SlotFilename(slot, fname, sizeof(fname));
 
     ClearError();
@@ -4353,7 +4523,10 @@ namespace
 {
 void SynthSnapshotFilename(int slot, char* out, size_t out_size)
 {
-    snprintf(out, out_size, "SNAPSHOTS/SNAP%03d.DAT", slot);
+    if(RefBank(slot) > 0)
+        snprintf(out, out_size, "SNAPSHOTS/BANK%d/SNAP%03d.DAT", RefBank(slot), slot % kBankRef);
+    else
+        snprintf(out, out_size, "SNAPSHOTS/SNAP%03d.DAT", slot);
 }
 struct SynthSnapshotFileHeader
 {
@@ -4548,17 +4721,10 @@ bool SaveSynthSnapshot(int                  slot,
                        size_t               granular_len,
                        ProgressFn           on_progress)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSynthSnapshots)
+    if(!card_ready || !ValidSnapshotSlot(slot) || !MakeFolderFor(true, slot))
         return false;
 
-    FRESULT mkdir_res = f_mkdir("SNAPSHOTS");
-    if(mkdir_res != FR_OK && mkdir_res != FR_EXIST)
-    {
-        SetError("mkdir", mkdir_res);
-        return false;
-    }
-
-    char fname[32];
+    char fname[48];
     SynthSnapshotFilename(slot, fname, sizeof(fname));
     ClearError();
     static FIL file; // see the DTCMRAM/DMA comment on Save() above
@@ -4584,10 +4750,10 @@ bool LoadSynthSnapshot(int            slot,
                        size_t*        out_audio_len,
                        ProgressFn     on_progress)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSynthSnapshots || !out_snap)
+    if(!card_ready || !ValidSnapshotSlot(slot) || !out_snap)
         return false;
 
-    char fname[32];
+    char fname[48];
     SynthSnapshotFilename(slot, fname, sizeof(fname));
     ClearError();
     static FIL file; // see the DTCMRAM/DMA comment on Save() above
@@ -4605,30 +4771,26 @@ bool LoadSynthSnapshot(int            slot,
     return ok && close_res == FR_OK;
 }
 
-int ListSynthSnapshots(int* out_numbers, int max_out)
-{
-    return ListSlotFolder("SNAPSHOTS", "SNAP", 1, kMaxSynthSnapshots, out_numbers, max_out);
-}
+int ListSynthSnapshots(int* out_numbers, int max_out) { return ListAll(true, out_numbers, max_out); }
 
-int NextFreeSynthSnapshotSlot()
-{
-    return NextFreeSlotFolder("SNAPSHOTS", "SNAP", 1, kMaxSynthSnapshots);
-}
+int NextFreeSynthSnapshotSlot() { return NextFree(true); }
+
+bool ValidSnapshotSlot(int slot) { return !IsDemoRef(slot) && ValidSlot(slot); }
 
 // Same gap-closing delete and chunked copy as every other slot folder
 // (see DeleteGranularPreset()/DuplicateGranularPreset()) -- a snapshot
 // can carry Grains audio, so the copy can take a moment.
 bool DeleteSynthSnapshot(int slot, int* loaded_slot_inout)
 {
-    if(!card_ready || slot < 1 || slot > kMaxSynthSnapshots)
+    if(!card_ready || !ValidSnapshotSlot(slot))
         return false;
-    char fname[32];
+    char fname[48];
     SynthSnapshotFilename(slot, fname, sizeof(fname));
     if(!DeleteFileGeneric(fname))
         return false;
     if(loaded_slot_inout && *loaded_slot_inout == slot)
         *loaded_slot_inout = -1;
-    CompactSlotsAfterDelete(slot, kMaxSynthSnapshots, SynthSnapshotFilename, loaded_slot_inout);
+    CompactSlotsAfterDelete(slot, GroupLastSlot(slot), SynthSnapshotFilename, loaded_slot_inout);
     return true;
 }
 
@@ -4637,9 +4799,9 @@ bool DuplicateSynthSnapshot(int slot, int* out_new_slot, ProgressFn on_progress)
     if(!out_new_slot)
         return false;
     *out_new_slot = -1;
-    if(!card_ready || slot < 1 || slot > kMaxSynthSnapshots)
+    if(!card_ready || !ValidSnapshotSlot(slot))
         return false;
-    char    src[32];
+    char    src[48];
     FILINFO fno;
     SynthSnapshotFilename(slot, src, sizeof(src));
     if(f_stat(src, &fno) != FR_OK)
@@ -4648,12 +4810,12 @@ bool DuplicateSynthSnapshot(int slot, int* out_new_slot, ProgressFn on_progress)
         return false;
     }
     int new_slot = NextFreeSynthSnapshotSlot();
-    if(new_slot < 0)
+    if(new_slot < 0 || !MakeFolderFor(true, new_slot))
     {
         SetError("dupslot", FR_OK);
         return false;
     }
-    char dst[32];
+    char dst[48];
     SynthSnapshotFilename(new_slot, dst, sizeof(dst));
     if(!CopyFileChunked(src, dst, on_progress))
         return false;

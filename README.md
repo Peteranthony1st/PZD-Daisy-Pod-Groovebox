@@ -628,7 +628,12 @@ to fit DX7's 10 characters), so copies stay apart in the User list and
 `Global:SdMgmt`.
 
 `Global:Perf` works like a User page. A small `*` after the page title
-means the sound has changed since it was last loaded or saved.
+means the sound has changed since it was last loaded or saved. Its list
+is in folders: K1 picks one (New (blank), Demos, your banks), K2 a
+Performance in it. Your saves go into banks of 32 (`PERFORMANCES/BANK1/`,
+`BANK2/`… up to 9), saves from earlier firmware show as Earlier, and the
+demos are never overwritten (Save New keeps your changes). `Global:Snap`'s
+snapshots are in banks the same way.
 
 **Export** (`Global:Export`, with its own waveform-into-SD-card
 graphic) writes a WAV. K1 picks what:
@@ -869,16 +874,16 @@ habits keep headroom on your side:
 4. Tap Button 1 to pause/resume playback; hold it again to overdub more
    onto the same layer.
 
-**Making a song** — the card template's `PERF001` is a ready-made demo
-(six MIDI tracks, six scenes, a three-minute song): load it from
-`Global:Perf` and tap B1 on the Song page to hear one. `PERF002` is a
-second, built around the sidechain: an 808 kick ducking a Supersaw pad and
-a DXD-A part at 124 BPM. `PERF003` shows off the Supersaw (an arpeggiated
-Euphoric Pluck over a 909 beat) and `PERF004` both Dexed engines (an
-electric piano and bells, split across the keyboard) and `PERF005` the
-Ensemble and Organ (a soul groove with organ comping and string-machine
-chords) `PERF006` Grains (piano chords as a cloud of grains) and `PERF007` the
-samplers (a boom bap break with sampled piano): load one and tap B1 on each of its MIDI tracks on Home. To make
+**Making a song** — the card template's demos are in `Global:Perf`'s
+**Demos** folder (tap B2, K1 to Demos, K2 to one, B2). **Demo Song** is
+ready-made (six MIDI tracks, six scenes, a three-minute song): load it and
+tap B1 on the Song page to hear it. **Sidechain** is built around the
+sidechain: an 808 kick ducking a Supersaw pad and a DXD-A part at 124 BPM.
+**Supersaw** (an arpeggiated Euphoric Pluck over a 909 beat), **Dexed**
+(an electric piano and bells, split across the keyboard), **Ensemble and
+Organ** (a soul groove), **Grains** (piano chords as a cloud of grains)
+and **Samplers** (a boom bap break with sampled piano) each show off an
+engine: load one and tap B1 on each of its MIDI tracks on Home. To make
 your own:
 1. Record a few audio tracks, then MIDI tracks (rotate past A4 to M1,
    hold B1, play). Click into a track to set its length, quantise or

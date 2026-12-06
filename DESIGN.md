@@ -3335,6 +3335,27 @@ like every other load, for consistency.
 
 ## Save/load
 
+### Banks of 32, demos by name
+
+Performances and snapshots are kept in banks of 32, as the sample
+library's folders are: `PERFORMANCES/BANK1/PERF001.DAT` .. `PERF032.DAT`,
+then `BANK2/`, up to `BANK9/` (`SNAPSHOTS/BANKn/SNAPnnn.DAT` likewise).
+Save New takes the first free place, a new bank when one fills. Files
+loose in the folder itself, from before banks, are left exactly where they
+are and listed as **Earlier**: they load and overwrite as always, nothing
+on a card is moved. `PERFORMANCES/DEMOS/` holds the demos by name
+(`Demo Song.DAT` ...): they load, never save (Overwrite reads n/a, and
+`Save()` refuses them), so copying the card template over a card can't
+touch anyone's saves, and the demos never take a save's number.
+
+One integer still names a save everywhere (`loaded_slot_`, the SD Mgmt
+list, Delete/Duplicate): 1..99 an Earlier file, `bank * 100 + 1..32` one
+in a bank, `1000 + i` the i-th demo by name (`PerformanceStore::
+kBankRef`/`kDemoRef`). A delete closes the gap only within its own bank
+(or Earlier). Global:Perf's and Global:Snap's Load lists browse the same
+way as SMPDR's Kits: K1 picks the folder (New (blank) first on Perf), the
+level line shows it ("Bank 1 (28 free)"), K2 picks a save in it.
+
 `PerformanceStore` saves/loads a whole performance (all 4 layers' audio
 plus tempo/global/per-layer settings) as one flat binary file per slot,
 `PERF/PERF001.DAT` .. `PERF/PERF099.DAT`, via Global:Perf — kept in its

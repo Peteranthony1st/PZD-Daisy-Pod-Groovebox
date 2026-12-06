@@ -15,9 +15,9 @@
 #     <ol><li data-x="2" data-y="0">The bar ...</li></ol></figure>
 #
 # A script line can be a shorthand from MACROS: "@demo" powers on and loads
-# the card's demo song (PERF1) through Global:Perf, ending on Home (K2 at
-# 0.19 is PERF1's place in a list of New + the template's seven demos --
-# change it when the template's Performances change);
+# the card's Demo Song through Global:Perf, ending on Home (K1 at 0.75 is
+# the Demos folder in a list of New + Demos, K2 at 0 its first name, Demo
+# Song -- change them if the template gets saves of its own);
 # "@engine 25" powers on, switches on the engine on the 25th Global page
 # after Tracks and opens it; "@airy" (inside Grains) loads Airy Piano and
 # comes back to the Grain page; "@808" (inside SMPDR) loads 808 Boom.
@@ -36,7 +36,7 @@ RENDER = os.path.join(HERE, 'host', 'render')
 SCALE  = 6                          # PNG pixels per screen pixel
 INK, PANEL = (24, 26, 30), (240, 241, 237)
 MACROS = {
-    '@demo': 'wait 2000\nhold enc 1200\nturn 5\ntap b2\nknob 2 0.19\ntap b2\nwait 3000\nhold enc 1200\nwait 500',
+    '@demo': 'wait 2000\nhold enc 1200\nturn 5\ntap b2\nknob 1 0.75\nknob 2 0.0\ntap b2\nwait 3000\nhold enc 1200\nwait 500',
     '@engine': 'wait 2000\nhold enc 1200\nturn {0}\ntap b1\nclick',
     '@airy': 'turn 13\ntap b2\ntap b2\ntap b2\nwait 3000\nturn -13',
     '@808': 'turn 7\ntap b2\ntap b2\ntap b2\ntap b2\nwait 3000\nturn -7',

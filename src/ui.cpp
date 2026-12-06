@@ -1326,8 +1326,8 @@ void Ui::HandleButton2(const UiControlEvents& events)
             }
             else if(save_load_mode_ == SaveLoadMode::BrowsingLoad)
             {
-                if(snap_cursor_ < snap_slot_count_)
-                    TriggerLoadSnapshot(snap_slots_[snap_cursor_]);
+                if(snap_cursor_ < snap_item_count_)
+                    TriggerLoadSnapshot(snap_items_[snap_cursor_]);
             }
             else if(!PerformanceStore::IsCardPresent())
             {
@@ -1364,10 +1364,10 @@ void Ui::HandleButton2(const UiControlEvents& events)
             }
             else if(!button2_long_fired_ && save_load_mode_ == SaveLoadMode::BrowsingLoad)
             {
-                if(file_cursor_ == 0)
+                if(file_group_cursor_ == 0)
                     TriggerNew();
-                else if(file_cursor_ - 1 < file_slot_count_)
-                    TriggerLoad(file_slots_[file_cursor_ - 1]);
+                else if(file_cursor_ < file_item_count_)
+                    TriggerLoad(file_items_[file_cursor_]);
             }
             else if(!button2_long_fired_ && save_load_mode_ == SaveLoadMode::Idle)
             {
@@ -4451,18 +4451,29 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                 {
                     // Overwrite is only a real option once something's
                     // actually loaded -- otherwise force Save New.
-                    save_as_new_ = loaded_slot_ < 0 ? true : k1 >= 0.5f;
+                    // A demo is never overwritten: Save New only.
+                    save_as_new_ = loaded_slot_ < 0 || PerformanceStore::IsDemoRef(loaded_slot_)
+                                       ? true
+                                       : k1 >= 0.5f;
                 }
                 else if(save_load_mode_ == SaveLoadMode::BrowsingLoad)
                 {
-                    // K2 scrolls "New" + the saved performances.
-                    int total = 1 + file_slot_count_;
-                    int idx   = (int)(Clampf(k2, 0.f, 1.f) * total);
-                    if(idx >= total)
-                        idx = total - 1;
-                    if(idx != file_cursor_)
-                        file_status_[0] = '\0';
-                    file_cursor_ = idx;
+                    // K1 picks "New" or a folder, K2 one of its saves.
+                    int total = 1 + file_group_count_;
+                    int g     = (int)(Clampf(k1, 0.f, 0.999f) * total);
+                    if(g != file_group_cursor_)
+                    {
+                        file_group_cursor_ = g;
+                        file_status_[0]    = '\0';
+                        RefreshFileItems();
+                    }
+                    if(file_item_count_ > 0)
+                    {
+                        int idx = (int)(Clampf(k2, 0.f, 0.999f) * file_item_count_);
+                        if(idx != file_cursor_)
+                            file_status_[0] = '\0';
+                        file_cursor_ = idx;
+                    }
                 }
             }
             else if(global_page_ == GlobalPage::Midi && learn_ != Learn::Off)
@@ -4500,14 +4511,23 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
             {
                 if(save_load_mode_ == SaveLoadMode::ChoosingSave)
                     save_as_new_ = snap_loaded_slot_ < 0 ? true : k1 >= 0.5f;
-                else if(save_load_mode_ == SaveLoadMode::BrowsingLoad && snap_slot_count_ > 0)
+                else if(save_load_mode_ == SaveLoadMode::BrowsingLoad && snap_group_count_ > 0)
                 {
-                    int idx = (int)(Clampf(k2, 0.f, 1.f) * snap_slot_count_);
-                    if(idx >= snap_slot_count_)
-                        idx = snap_slot_count_ - 1;
-                    if(idx != snap_cursor_)
-                        snap_status_[0] = '\0';
-                    snap_cursor_ = idx;
+                    // K1 picks a folder, K2 one of its snapshots.
+                    int g = (int)(Clampf(k1, 0.f, 0.999f) * snap_group_count_);
+                    if(g != snap_group_cursor_)
+                    {
+                        snap_group_cursor_ = g;
+                        snap_status_[0]    = '\0';
+                        RefreshSnapItems();
+                    }
+                    if(snap_item_count_ > 0)
+                    {
+                        int idx = (int)(Clampf(k2, 0.f, 0.999f) * snap_item_count_);
+                        if(idx != snap_cursor_)
+                            snap_status_[0] = '\0';
+                        snap_cursor_ = idx;
+                    }
                 }
             }
             else if(global_page_ == GlobalPage::MixTracks || global_page_ == GlobalPage::MixSynths)
@@ -9709,16 +9729,16 @@ static PerformanceStore::SynthSnapshot g_snap_browse;
 
 void Ui::RefreshSnapSlots()
 {
-    snap_slot_count_ = PerformanceStore::ListSynthSnapshots(snap_slots_,
-                                                             PerformanceStore::kMaxSynthSnapshots);
+    snap_slot_count_  = PerformanceStore::ListSynthSnapshots(snap_slots_, PerformanceStore::kMaxAllSlots);
+    snap_group_count_ = PerformanceStore::ListSnapshotGroups(snap_groups_, snap_group_counts_, kMaxGroups);
     if(PerformanceStore::GetLastError()[0] != '\0')
         snprintf(snap_status_, sizeof(snap_status_), "Read fail:%s",
                   PerformanceStore::GetLastError());
     else if(strncmp(snap_status_, "Read fail:", 10) == 0)
         snap_status_[0] = '\0'; // read fine now (the card's back): drop the old failure
-    if(snap_cursor_ >= snap_slot_count_)
-        snap_cursor_ = snap_slot_count_ > 0 ? snap_slot_count_ - 1 : 0;
-    snap_browse_slot_ = -1; // re-read whatever's highlighted
+    if(snap_group_cursor_ >= snap_group_count_)
+        snap_group_cursor_ = snap_group_count_ > 0 ? snap_group_count_ - 1 : 0;
+    RefreshSnapItems();
     snap_slots_dirty_ = false;
 }
 
@@ -9943,7 +9963,9 @@ void Ui::TriggerSaveSnapshot(bool force_new)
     {
         snap_loaded_slot_ = slot;
         snap_slots_dirty_ = true; // a new slot now exists
-        snprintf(snap_status_, sizeof(snap_status_), "Saved SNAP%d", slot);
+        char name[24];
+        SlotLabel(true, slot, true, name, sizeof(name));
+        snprintf(snap_status_, sizeof(snap_status_), "Saved %s", name);
     }
     else
     {
@@ -9970,8 +9992,11 @@ void Ui::TriggerLoadSnapshot(int slot)
     }
     bool kit_missing  = ApplySynthSnapshot(snap, audio_len);
     snap_loaded_slot_ = slot;
-    snprintf(snap_status_, sizeof(snap_status_),
-              kit_missing ? "SNAP%d: kit missing" : "Loaded SNAP%d", slot);
+    {
+        char name[24];
+        SlotLabel(true, slot, true, name, sizeof(name));
+        snprintf(snap_status_, sizeof(snap_status_), kit_missing ? "%s: kit missing" : "Loaded %s", name);
+    }
 }
 
 bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_len)
@@ -10179,8 +10204,11 @@ void Ui::DrawSnapScreen()
     {
         char line1[24], line2[16];
         if(snap_loaded_slot_ > 0)
-            snprintf(line1, sizeof(line1), "%c Overwrite %d", !save_as_new_ ? '>' : ' ',
-                      snap_loaded_slot_);
+        {
+            char name[16];
+            SlotLabel(true, snap_loaded_slot_, false, name, sizeof(name));
+            snprintf(line1, sizeof(line1), "%c Overwrite %s", !save_as_new_ ? '>' : ' ', name);
+        }
         else
             snprintf(line1, sizeof(line1), "  Overwrite (n/a)");
         snprintf(line2, sizeof(line2), "%c Save New", save_as_new_ ? '>' : ' ');
@@ -10196,9 +10224,9 @@ void Ui::DrawSnapScreen()
     // While browsing, the grid shows the highlighted snapshot; otherwise
     // what's live right now.
     const PerformanceStore::SynthSnapshot* shown = nullptr;
-    if(browsing && snap_slot_count_ > 0)
+    if(browsing && snap_item_count_ > 0)
     {
-        int slot = snap_slots_[snap_cursor_];
+        int slot = snap_items_[snap_cursor_];
         if(slot != snap_browse_slot_)
         {
             snap_browse_ok_   = PerformanceStore::LoadSynthSnapshot(slot, &g_snap_browse);
@@ -10213,13 +10241,18 @@ void Ui::DrawSnapScreen()
     char top[40] = {};
     if(snap_status_[0] != '\0')
         snprintf(top, sizeof(top), "%s", snap_status_);
-    else if(browsing && snap_slot_count_ == 0)
+    else if(browsing && snap_item_count_ == 0)
         snprintf(top, sizeof(top), "No snapshots yet");
     else if(browsing)
     {
-        int slot = snap_slots_[snap_cursor_];
-        snprintf(top, sizeof(top), "%sSNAP%d (%d/%d)%s", slot == snap_loaded_slot_ ? "> " : "",
-                  slot, snap_cursor_ + 1, snap_slot_count_, snap_browse_ok_ ? "" : " unreadable");
+        // Its folder too (K1 picks it): "Bank1 SNAP5 (5/12)".
+        const int slot = snap_items_[snap_cursor_];
+        char      name[24];
+        SlotLabel(true, slot, true, name, sizeof(name));
+        if(snap_groups_[snap_group_cursor_] == PerformanceStore::kGroupEarlier)
+            snprintf(name, sizeof(name), "Earlier SNAP%d", slot);
+        snprintf(top, sizeof(top), "%s%s (%d/%d)%s", slot == snap_loaded_slot_ ? "> " : "", name,
+                  snap_cursor_ + 1, snap_item_count_, snap_browse_ok_ ? "" : " unreadable");
     }
 
     const int scroll_key = shown ? snap_browse_slot_ : -1;
@@ -10382,13 +10415,14 @@ void Ui::DrawFileScreen()
         return;
     }
 
-    TomThumbDrawText(disp_, 0, 16, "Performances", true);
+    if(!browsing_load)
+        TomThumbDrawText(disp_, 0, 16, "Performances", true);
 
     if(choosing_save)
     {
         char line1[24], line2[16];
         snprintf(line1, sizeof(line1), "%c Overwrite%s", !save_as_new_ ? '>' : ' ',
-                  loaded_slot_ >= 0 ? "" : " (n/a)");
+                  loaded_slot_ >= 0 && !PerformanceStore::IsDemoRef(loaded_slot_) ? "" : " (n/a)");
         snprintf(line2, sizeof(line2), "%c Save New", save_as_new_ ? '>' : ' ');
         disp_->SetCursor(0, 24);
         WriteUpper(line1);
@@ -10397,15 +10431,29 @@ void Ui::DrawFileScreen()
     }
     else if(browsing_load)
     {
-        // "PERF" matches Global:SdMgmt's own short code for this box.
-        // "> " marks the performance that's loaded right now.
-        char line[32];
-        if(file_cursor_ == 0)
+        // The folder K1 picked (small, as every browser's level line),
+        // then the save K2 picked; "> " marks the one loaded now.
+        char line[48];
+        if(file_group_cursor_ == 0)
+        {
+            TomThumbDrawText(disp_, 0, 16, "Performances", true);
             snprintf(line, sizeof(line), "New (blank)");
+        }
         else
         {
-            int slot = file_slots_[file_cursor_ - 1];
-            snprintf(line, sizeof(line), "%sPERF%d", slot == loaded_slot_ ? "> " : "", slot);
+            char folder[24];
+            GroupLabel(file_groups_[file_group_cursor_ - 1], file_group_counts_[file_group_cursor_ - 1],
+                       folder, sizeof(folder));
+            TomThumbDrawText(disp_, 0, 16, folder, true);
+            if(file_cursor_ < file_item_count_)
+            {
+                const int slot = file_items_[file_cursor_];
+                char      name[40];
+                SlotLabel(false, slot, false, name, sizeof(name));
+                snprintf(line, sizeof(line), "%s%s", slot == loaded_slot_ ? "> " : "", name);
+            }
+            else
+                snprintf(line, sizeof(line), "(empty)");
         }
         disp_->SetCursor(0, 24);
         WriteUpper(line);
@@ -10417,9 +10465,13 @@ void Ui::DrawFileScreen()
     }
     else
     {
-        char line1[32];
+        char line1[48];
         if(loaded_slot_ >= 0)
-            snprintf(line1, sizeof(line1), "Now: PERF%d", loaded_slot_);
+        {
+            char name[40];
+            SlotLabel(false, loaded_slot_, true, name, sizeof(name));
+            snprintf(line1, sizeof(line1), "Now: %s", name);
+        }
         else
             snprintf(line1, sizeof(line1), "Now: (unsaved)");
         disp_->SetCursor(0, 24);
@@ -10431,8 +10483,8 @@ void Ui::DrawFileScreen()
         }
     }
 
-    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, choosing_save ? "Select" : "", "", "",
-                     browsing_load ? "Scroll" : "");
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, choosing_save ? "Select" : browsing_load ? "Folder" : "",
+                     "", "", browsing_load ? "Scroll" : "");
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
                      save_load_mode_ == SaveLoadMode::Idle ? "Save" : "Back", "", "",
                      choosing_save ? "Hold=Save" : "Load");
@@ -10652,8 +10704,7 @@ void Ui::DrawSdMgmtScreen()
                 if(sd_mgmt_cursor_ >= count)
                     sd_mgmt_cursor_ = count > 0 ? count - 1 : 0;
                 if(slots && count > 0)
-                    snprintf(line2, sizeof(line2), "%s%d", SdMgmtItemPrefix(),
-                              slots[sd_mgmt_cursor_]);
+                    SdMgmtItemLabel(slots[sd_mgmt_cursor_], line2, sizeof(line2));
                 else
                     snprintf(line2, sizeof(line2), "(empty)");
             }
@@ -10663,7 +10714,7 @@ void Ui::DrawSdMgmtScreen()
                          : sd_mgmt_list_cursor_ == 1 ? "Organ"
                                                      : "Ensemble");
             else if(SdMgmtEnsembleBox() && slots && count > 0)
-                snprintf(line2, sizeof(line2), "%s%d", SdMgmtItemPrefix(), slots[sd_mgmt_cursor_]);
+                SdMgmtItemLabel(slots[sd_mgmt_cursor_], line2, sizeof(line2));
             else if(SdMgmtDrumUserBox() && sd_mgmt_drum_kind_ < 0)
             {
                 int k = sd_mgmt_list_cursor_ > 0 ? 1 : 0;
@@ -14973,7 +15024,8 @@ void Ui::DrawMixPageScope(int top, const float* buf, size_t capacity, int mixer_
 
 void Ui::RefreshFileSlots()
 {
-    file_slot_count_ = PerformanceStore::ListSlots(file_slots_, kMaxFileSlots);
+    file_slot_count_  = PerformanceStore::ListSlots(file_slots_, kMaxFileSlots);
+    file_group_count_ = PerformanceStore::ListSlotGroups(file_groups_, file_group_counts_, kMaxGroups);
     // A card read error now shows here rather than as a shorter list
     // (see PerformanceStore::ScanSlotFolder()).
     if(PerformanceStore::GetLastError()[0] != '\0')
@@ -14981,14 +15033,59 @@ void Ui::RefreshFileSlots()
                   PerformanceStore::GetLastError());
     else if(strncmp(file_status_, "Read fail:", 10) == 0)
         file_status_[0] = '\0'; // read fine now (the card's back): drop the old failure
-    if(file_cursor_ > file_slot_count_)
-        file_cursor_ = file_slot_count_; // index 0 is "New"
+    if(file_group_cursor_ > file_group_count_)
+        file_group_cursor_ = file_group_count_; // 0 is "New"
+    RefreshFileItems();
     file_slots_dirty_ = false;
+}
+
+void Ui::RefreshFileItems()
+{
+    file_item_count_ = file_group_cursor_ > 0
+                           ? PerformanceStore::ListSlotsIn(file_groups_[file_group_cursor_ - 1], file_items_,
+                                                           PerformanceStore::kMaxSlots)
+                           : 0;
+    if(file_cursor_ >= file_item_count_)
+        file_cursor_ = file_item_count_ > 0 ? file_item_count_ - 1 : 0;
+}
+
+void Ui::RefreshSnapItems()
+{
+    snap_item_count_ = snap_group_cursor_ < snap_group_count_
+                           ? PerformanceStore::ListSnapshotsIn(snap_groups_[snap_group_cursor_], snap_items_,
+                                                               PerformanceStore::kMaxSlots)
+                           : 0;
+    if(snap_cursor_ >= snap_item_count_)
+        snap_cursor_ = snap_item_count_ > 0 ? snap_item_count_ - 1 : 0;
+    snap_browse_slot_ = -1; // re-read whatever's highlighted
+}
+
+void Ui::SlotLabel(bool snaps, int slot, bool with_folder, char* out, size_t out_size)
+{
+    if(PerformanceStore::IsDemoRef(slot))
+        snprintf(out, out_size, "%s", PerformanceStore::DemoName(slot));
+    else if(with_folder && PerformanceStore::RefBank(slot) > 0)
+        snprintf(out, out_size, "Bank%d %s%d", PerformanceStore::RefBank(slot), snaps ? "SNAP" : "PERF",
+                  slot % PerformanceStore::kBankRef);
+    else
+        snprintf(out, out_size, "%s%d", snaps ? "SNAP" : "PERF", slot % PerformanceStore::kBankRef);
+}
+
+void Ui::GroupLabel(int group, int count, char* out, size_t out_size)
+{
+    if(group == PerformanceStore::kGroupDemos)
+        snprintf(out, out_size, "Demos (%d)", count);
+    else if(group == PerformanceStore::kGroupEarlier)
+        snprintf(out, out_size, "Earlier (%d)", count);
+    else
+        snprintf(out, out_size, "Bank %d (%d free)", group, PerformanceStore::kBankSize - count);
 }
 
 void Ui::TriggerSave(bool force_new)
 {
-    int slot = (!force_new && loaded_slot_ >= 0) ? loaded_slot_ : PerformanceStore::NextFreeSlot();
+    // A demo is read only: changes to one go to a new save.
+    const bool overwrite = !force_new && loaded_slot_ >= 0 && !PerformanceStore::IsDemoRef(loaded_slot_);
+    int        slot      = overwrite ? loaded_slot_ : PerformanceStore::NextFreeSlot();
     if(slot < 0)
     {
         snprintf(file_status_, sizeof(file_status_), "Card full/missing");
@@ -15044,7 +15141,9 @@ void Ui::TriggerSave(bool force_new)
     if(ok)
     {
         loaded_slot_ = slot;
-        snprintf(file_status_, sizeof(file_status_), "Saved %d", slot);
+        char name[40];
+        SlotLabel(false, slot, true, name, sizeof(name));
+        snprintf(file_status_, sizeof(file_status_), "Saved %s", name);
         file_slots_dirty_ = true; // a new slot may now exist
     }
     else
@@ -15168,8 +15267,12 @@ void Ui::TriggerLoad(int slot)
         master_volume_ = powf(Clampf(master_volume01_, 0.f, 1.f), 2.5f) * 1.43f;
         if(master_volume_ < 0.f)
             master_volume_ = 0.f;
-        snprintf(file_status_, sizeof(file_status_),
-                  kit_missing ? "PERF%d: kit missing" : "Loaded PERF%d", slot);
+        char name[40];
+        SlotLabel(false, slot, true, name, sizeof(name));
+        if(kit_missing)
+            snprintf(file_status_, sizeof(file_status_), "%s: kit missing", name);
+        else
+            snprintf(file_status_, sizeof(file_status_), "Loaded %s", name);
     }
     else
     {
@@ -15680,8 +15783,9 @@ void Ui::TriggerSdMgmtDuplicate()
         // short code the currently-selected box itself shows
         // (SdMgmtFolderShortLabel()), same vocabulary as every other
         // per-engine site.
-        snprintf(sd_mgmt_status_, sizeof(sd_mgmt_status_), "Copied to %s%d",
-                  SdMgmtItemPrefix(), new_slot);
+        char name[24];
+        SdMgmtItemLabel(new_slot, name, sizeof(name));
+        snprintf(sd_mgmt_status_, sizeof(sd_mgmt_status_), "Copied to %s", name);
         switch(sd_mgmt_folder_)
         {
             case SdMgmtFolder::Global:
@@ -15763,8 +15867,9 @@ void Ui::TriggerSdMgmtDelete()
 
     if(ok)
     {
-        snprintf(sd_mgmt_status_, sizeof(sd_mgmt_status_), "Deleted %s%d",
-                  SdMgmtItemPrefix(), slot);
+        char name[24];
+        SdMgmtItemLabel(slot, name, sizeof(name));
+        snprintf(sd_mgmt_status_, sizeof(sd_mgmt_status_), "Deleted %s", name);
         switch(sd_mgmt_folder_)
         {
             case SdMgmtFolder::Global:

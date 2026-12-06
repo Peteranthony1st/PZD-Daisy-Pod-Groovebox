@@ -1502,6 +1502,15 @@ class Ui
     void RefreshFileSlots();
     // Global:Snap -- see GlobalPage::Snap.
     void RefreshSnapSlots();
+    // The open folder's saves (file_items_/snap_items_) after K1 moves.
+    void RefreshFileItems();
+    void RefreshSnapItems();
+    // How a save is named on screen: a demo by its name, otherwise
+    // PERF5 / SNAP5, with its folder in front ("BANK1 PERF5") when
+    // with_folder (Earlier saves never show one).
+    static void SlotLabel(bool snaps, int slot, bool with_folder, char* out, size_t out_size);
+    // A folder in the Load list: "Demos (7)", "Earlier (12)", "Bank 1 (28 free)".
+    static void GroupLabel(int group, int count, char* out, size_t out_size);
     // Overwrites snap_loaded_slot_ unless force_new (or nothing's loaded).
     void TriggerSaveSnapshot(bool force_new);
     void TriggerLoadSnapshot(int slot);
@@ -1580,6 +1589,15 @@ class Ui
     bool SdMgmtEnsembleBox() const { return sd_mgmt_folder_ == SdMgmtFolder::EnsemblePresets; }
     // The file prefix SdMgmt's status line names an item by (PERF3,
     // SNAP3, DEXED12...).
+    // An item in SD Mgmt's list: Performances and Snapshots by folder
+    // ("Bank1 PERF5"), everything else as its prefix and number.
+    void SdMgmtItemLabel(int slot, char* out, size_t out_size) const
+    {
+        if(SdMgmtGlobalBox())
+            SlotLabel(SdMgmtSnapshots(), slot, true, out, out_size);
+        else
+            snprintf(out, out_size, "%s%d", SdMgmtItemPrefix(), slot);
+    }
     const char* SdMgmtItemPrefix() const
     {
         if(SdMgmtGlobalBox())
@@ -2559,10 +2577,19 @@ class Ui
     bool load_browsing_files_ = false;
 
     // --- SD save/load (Global:File page) -----------------------------
-    static constexpr int kMaxFileSlots = 99; // must match PerformanceStore::kMaxSlots
-    int  file_slots_[kMaxFileSlots] = {};    // existing slot numbers, ascending
+    static constexpr int kMaxFileSlots = PerformanceStore::kMaxAllSlots;
+    int  file_slots_[kMaxFileSlots] = {};    // every save of your own, ascending (SD Mgmt's list)
     int  file_slot_count_           = 0;
-    int  file_cursor_               = 0;     // Load list: 0 = "New (blank)", 1.. = file_slots_
+    // The Load list: K1 picks a folder (0 = "New (blank)", then
+    // file_groups_), K2 one of its saves (file_items_).
+    static constexpr int kMaxGroups = PerformanceStore::kBanks + 2;
+    int  file_groups_[kMaxGroups]       = {};
+    int  file_group_counts_[kMaxGroups] = {};
+    int  file_group_count_              = 0;
+    int  file_group_cursor_             = 0;
+    int  file_items_[PerformanceStore::kMaxSlots] = {};
+    int  file_item_count_               = 0;
+    int  file_cursor_                   = 0; // in file_items_
     // Which slot the in-memory performance currently corresponds to, or
     // -1 if it's a fresh/never-saved (or just-"New"'d) performance. Save
     // overwrites this slot when set; when -1, Save adopts the next free
@@ -2571,11 +2598,19 @@ class Ui
     int  loaded_slot_               = -1;
     bool file_slots_dirty_          = true; // forces one RefreshFileSlots() on first Draw()
     bool file_op_in_progress_       = false; // true only while inside Save()/Load()
-    char file_status_[24]           = {};    // last result, shown briefly on the page
+    char file_status_[48]           = {};    // last result, shown briefly on the page
     // Global:Snap's list -- same shape as the File page's above, no "New".
-    int  snap_slots_[PerformanceStore::kMaxSynthSnapshots] = {};
+    int  snap_slots_[PerformanceStore::kMaxAllSlots] = {}; // every snapshot (SD Mgmt's list)
     int  snap_slot_count_  = 0;
-    int  snap_cursor_      = 0;
+    // The Load list, like Global:Perf's (no "New"): K1 a folder, K2 one of
+    // its snapshots.
+    int  snap_groups_[kMaxGroups]       = {};
+    int  snap_group_counts_[kMaxGroups] = {};
+    int  snap_group_count_              = 0;
+    int  snap_group_cursor_             = 0;
+    int  snap_items_[PerformanceStore::kMaxSlots] = {};
+    int  snap_item_count_               = 0;
+    int  snap_cursor_      = 0; // in snap_items_
     bool snap_slots_dirty_ = true;
     int  snap_loaded_slot_ = -1;
     // The browsed snapshot's settings (no audio), read once per slot.

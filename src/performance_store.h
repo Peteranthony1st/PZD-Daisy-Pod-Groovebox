@@ -35,7 +35,31 @@
 // (up to a couple of seconds) transfer.
 namespace PerformanceStore
 {
-constexpr int kMaxSlots = 99;
+// Performances and snapshots live in banks of kBankSize, PERFORMANCES/
+// BANK1/ ... BANK9/ (SNAPSHOTS/BANKn/ likewise), a new bank when one
+// fills. Saves loose in the folder itself, from before banks, show as
+// Earlier and still load and overwrite. PERFORMANCES/DEMOS/ holds the
+// demos by name: they load, never save.
+//
+// One number names a save anywhere ("slot"): 1..kMaxSlots an Earlier
+// file (PERFnnn.DAT), bank * kBankRef + 1..kBankSize one in BANKn/, and
+// kDemoRef + i the i-th demo by name (as of the last ListSlotGroups()).
+constexpr int kMaxSlots  = 99;
+constexpr int kBankSize  = 32;
+constexpr int kBanks     = 9;
+constexpr int kBankRef   = 100;
+constexpr int kDemoRef   = 1000;
+constexpr int kMaxDemos  = 32;
+constexpr int kMaxAllSlots = kMaxSlots + kBanks * kBankSize; // Earlier + every bank
+// A folder: the demos, Earlier, or bank 1..kBanks.
+constexpr int kGroupDemos   = -1;
+constexpr int kGroupEarlier = 0;
+constexpr bool IsDemoRef(int slot) { return slot >= kDemoRef; }
+constexpr int  RefBank(int slot) { return slot >= kBankRef && slot < kDemoRef ? slot / kBankRef : 0; }
+bool ValidSlot(int slot);
+bool ValidSnapshotSlot(int slot);
+int  GroupOf(int slot);       // its folder
+const char* DemoName(int slot); // a demo's name (without .DAT)
 
 // Mount the SD card. Call once from main(), after hw.Init().
 void Init();
@@ -67,12 +91,19 @@ const char* GetMountError();
 // nothing has run yet). Overwritten by every Save()/Load() call.
 const char* GetLastError();
 
-// Fills out_slots ascending with existing slot numbers, returns how many
-// were found (up to max_out).
+// Every save of your own (Earlier, then each bank), ascending; how many.
 int ListSlots(int* out_slots, int max_out);
-// Lowest slot number with no saved file yet, or -1 if every slot is full
-// or no card is present.
+// The folders with something in them (demos first, then Earlier, then
+// the banks), each with its count; how many folders. Re-reads the demos.
+int ListSlotGroups(int* out_groups, int* out_counts, int max_out);
+// One folder's saves, ascending.
+int ListSlotsIn(int group, int* out_slots, int max_out);
+// The first free place in the banks, or -1 when every bank is full, the
+// card can't be read or isn't there.
 int NextFreeSlot();
+// The same for snapshots (no demos).
+int ListSnapshotGroups(int* out_groups, int* out_counts, int max_out);
+int ListSnapshotsIn(int group, int* out_slots, int max_out);
 
 using ProgressFn = void (*)(float progress01);
 

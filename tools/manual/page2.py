@@ -8,9 +8,9 @@ g={'__file__':SCREENS_PY}; exec(src,g)
 D=g['D']; W=g['W']; FY1,FY2,FD1,FD2=g['FY1'],g['FY2'],g['FD1'],g['FD2']
 
 # screens (copied from ui.cpp the same way tools/readme_screens.py does)
-def perf_browse():   # Ui::DrawFileScreen(), BrowsingLoad on PERF1
-    d=D(); d.title("Global:Perf",1); d.tt(0,16,"Performances"); d.f6(0,24,"PERF1")
-    d.ctrl(FY1,False,FD1,"","","","Scroll"); d.ctrl(FY2,True,FD2,"Back","","","Load"); return d
+def perf_browse():   # Ui::DrawFileScreen(), BrowsingLoad: K1 on Demos, K2 on Demo Song
+    d=D(); d.title("Global:Perf",1); d.tt(0,16,"Demos (7)"); d.f6(0,24,"DEMO SONG")
+    d.ctrl(FY1,False,FD1,"Folder","","","Scroll"); d.ctrl(FY2,True,FD2,"Back","","","Load"); return d
 def home_rec(state):
     d=D(); g['home_top'](d,2)
     g['home_boxes'](d,[dict(name='A1',state=state,pos=.4 if state=='rec' else None),dict(name='A2',state='-',pos=None),
@@ -71,7 +71,7 @@ p=Image.new('RGB',(PW,PH),(250,249,246)); d=ImageDraw.Draw(p)
 header(p,d,3,'Hear the demo, record a loop','Ten minutes from switch-on to your own sound.')
 y=300
 y=step(p,d,y,'A','Load the demo',
- 'Hold the encoder to open Global, then turn it to Global:Perf. Tap B2 (Load), turn K2 to PERF1 and tap B2 again.',tile(perf_browse()))
+ 'Hold the encoder to open Global, then turn it to Global:Perf. Tap B2 (Load), turn K1 to Demos and K2 to Demo Song, and tap B2 again.',tile(perf_browse()))
 y=step(p,d,y,'B','Play the song',
  'Hold the encoder to go Home, then turn it past the tracks to the Song page. Tap B1 to play, and again to stop.',tile(g['song']()))
 y=step(p,d,y,'C','Record your first loop',
