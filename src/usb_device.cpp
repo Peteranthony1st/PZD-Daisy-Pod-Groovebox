@@ -141,8 +141,9 @@ constexpr uint8_t  kMidiOut     = 0x82; // IN endpoint: Groovebox -> computer
 constexpr uint8_t  kAudioOut    = 0x83; // IN endpoint, isochronous: the mix
 constexpr uint8_t  kAudioIn     = 0x03; // OUT endpoint, isochronous: into Audio In
 constexpr uint8_t  kMidiPacket  = 64;
-// 48 kHz, stereo, 24-bit. A 1 ms packet carries 47, 48 or 49 frames each
-// way (see AudioKick(); the computer's own sizes coming in), so 49 at most.
+// 48 kHz, stereo, 24-bit. A 1 ms packet carries 48 frames going out (see
+// AudioKick()) and 47, 48 or 49 coming in (the computer's own sizes), so
+// 49 at most.
 constexpr uint32_t kRate        = 48000;
 constexpr uint16_t kAudioPacket = 49 * 2 * 3;
 constexpr uint16_t kCfgLen      = 249;
@@ -443,48 +444,80 @@ volatile uint8_t   g_audio_alt = 0;
 volatile bool      g_audio_busy = false; // a packet is in the endpoint
 uint32_t           g_audio_sent = 0;     // its frames, taken from the ring
 bool               g_audio_collected = false; // the computer has taken one since the start
-uint32_t           g_audio_steady    = 0;     // packets since the last size change
 alignas(4) uint8_t g_audio_packet[kAudioPacket];
+// Where the packet in the endpoint began, to read it again if it's missed.
+uint32_t           g_audio_r0    = 0;
+float              g_audio_frac0 = 0.f;
+bool               g_audio_collected_now = false; // one was collected since the last frame start
 // How full the ring runs, smoothed: the audio callback writes 64 frames at
 // a time, so the raw count saws up and down by a block.
 float g_fill = 0.f;
 // Where the fill is held: a block and two packets ahead, so a late block
-// never runs the ring dry. Asynchronous: the Groovebox's own clock sets
-// the rate, and each packet's size (47/48/49 frames) keeps the fill here,
-// which is what the computer follows.
+// never runs the ring dry.
 constexpr float kFillTarget = 64.f + 2.f * 48.f;
+// Every packet is 48 frames, on the computer's clock: the Groovebox's own
+// runs a little fast (about 48014 Hz), and packets of 49 now and then to
+// make up for it (14 a second) left the computer re-estimating its rate --
+// recordings were fine, but live playback (a browser's Listen) could fall
+// into repeating until restarted. So the reader resamples instead, a hair
+// faster than real time (at most 0.2%, too little to hear), which holds
+// the fill -- the same as audio from the computer does (AudioRead()).
+float g_out_frac  = 0.f;
+float g_out_speed = 1.f;
+
+DSY_ITCM_TEXT
+inline float Hermite(float xm1, float x0, float x1, float x2, float t)
+{
+    const float c1 = 0.5f * (x1 - xm1);
+    const float c2 = xm1 - 2.5f * x0 + 2.f * x1 - 0.5f * x2;
+    const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+    return ((c3 * t + c2) * t + c1) * t + x0;
+}
 
 void AudioKick(USBD_HandleTypeDef* pdev)
 {
     if(g_audio_alt != 1 || g_audio_busy)
         return;
-    const uint32_t have = g_ring_w - g_ring_r;
-    g_fill += 0.01f * ((float)have - g_fill);
-    // 48 frames, or one more or fewer to hold the fill -- but at most once
-    // every 50 packets (0.04%): the computer reads its rate from the sizes,
-    // and a burst of 49s looks like a device running fast (macOS re-times
-    // its stream a second later: a jump in what it records).
-    uint32_t n = 48;
-    if(++g_audio_steady >= 50)
+    const uint32_t w    = g_ring_w;
+    uint32_t       have = w - g_ring_r;
+    // A backlog near the ring's size (packets the computer missed, put
+    // back): the writer is about to lap the reader, which would read half-
+    // written audio from then on. Skip to fresh audio instead: one click,
+    // then clean.
+    if(have > kRing - 2 * 64)
     {
-        if(g_fill > kFillTarget + 8.f)
-            n = 49;
-        else if(g_fill < kFillTarget - 8.f)
-            n = 47;
-        if(n != 48)
-            g_audio_steady = 0;
+        g_ring_r    = w - (uint32_t)kFillTarget;
+        g_fill      = kFillTarget;
+        g_out_frac  = 0.f;
+        have        = (uint32_t)kFillTarget;
     }
-    uint8_t* p   = g_audio_packet;
-    g_audio_sent = 0;
+    g_fill += 0.02f * ((float)have - g_fill);
+    float want = 1.f + 0.00002f * (g_fill - kFillTarget);
+    want       = want > 1.002f ? 1.002f : (want < 0.998f ? 0.998f : want);
+    g_out_speed += 0.05f * (want - g_out_speed);
+
+    // g_ring_r: the oldest frame still needed, one behind the reader's
+    // place (the interpolation looks one back and two ahead).
+    g_audio_r0    = g_ring_r;
+    g_audio_frac0 = g_out_frac;
+    uint32_t       rd = g_ring_r + 1;
+    constexpr uint32_t n  = 48;
+    uint8_t*       p  = g_audio_packet;
     for(uint32_t i = 0; i < n; i++)
     {
         float lr[2] = {0.f, 0.f}; // run dry: silence, not old audio
-        if(g_ring_w - g_ring_r > 0)
+        if(w - rd >= 3)
         {
-            lr[0] = g_ring[g_ring_r % kRing][0];
-            lr[1] = g_ring[g_ring_r % kRing][1];
-            g_ring_r = g_ring_r + 1;
-            g_audio_sent++;
+            const uint32_t a = (rd - 1) % kRing, b = rd % kRing, c = (rd + 1) % kRing,
+                           d = (rd + 2) % kRing;
+            for(int ch = 0; ch < 2; ch++)
+                lr[ch] = Hermite(g_ring[a][ch], g_ring[b][ch], g_ring[c][ch], g_ring[d][ch], g_out_frac);
+            g_out_frac += g_out_speed;
+            while(g_out_frac >= 1.f)
+            {
+                g_out_frac -= 1.f;
+                rd++;
+            }
         }
         for(int c = 0; c < 2; c++)
         {
@@ -495,6 +528,8 @@ void AudioKick(USBD_HandleTypeDef* pdev)
             *p++              = (uint8_t)(s24 >> 16);
         }
     }
+    g_ring_r     = rd - 1;
+    g_audio_sent = g_ring_r - g_audio_r0;
     g_audio_busy = true;
     USBD_LL_Transmit(pdev, kAudioOut, g_audio_packet, n * 6);
 }
@@ -507,7 +542,8 @@ void AudioStart()
     g_audio_busy      = false;
     g_audio_sent      = 0;
     g_audio_collected = false;
-    g_audio_steady    = 0;
+    g_out_frac        = 0.f;
+    g_out_speed       = 1.f;
 }
 
 // --- Audio from the computer ----------------------------------------------
@@ -743,8 +779,9 @@ uint8_t ClassDataIn(USBD_HandleTypeDef* pdev, uint8_t epnum)
     {
         // Sent: the next one, for the next frame. (Queued at the frame's
         // own start it would go a frame late and every other frame.)
-        g_audio_busy      = false;
-        g_audio_collected = true;
+        g_audio_busy          = false;
+        g_audio_collected     = true;
+        g_audio_collected_now = true;
         AudioKick(pdev);
     }
     return USBD_OK;
@@ -771,12 +808,19 @@ uint8_t ClassDataOut(USBD_HandleTypeDef* pdev, uint8_t epnum)
     return USBD_OK;
 }
 
-// Every USB frame (1 ms): send what the control tick queued, and start
-// the audio packets going (after that, each one's completion sends the
-// next).
-// An isochronous IN packet still waiting at a frame's start, armed for the
-// frame before (its parity, DIEPCTL bit 16, isn't this frame's), missed
-// its slot: cancel it. Done here, with the HAL's own incomplete-IN
+// Takes back an IN packet waiting in its endpoint, FIFO and all.
+void CancelIn(uint8_t ep)
+{
+    HAL_PCD_EP_Abort(&hpcd_USB_OTG_FS, ep);
+    USB_FlushTxFifo(USB_OTG_FS, ep & 0x0F);
+    // Its "disabled" flag answered here: left for the HAL, its flush of the
+    // FIFO would come after the next packet is in, and wipe that too.
+    USBx_INEP_FS(ep & 0x0F)->DIEPINT = USB_OTG_DIEPINT_EPDISD;
+}
+
+// An isochronous IN packet still waiting at a frame's start on the frame
+// before (its parity, DIEPCTL bit 16, isn't this frame's), missed its
+// slot: cancel it. Done here, with the HAL's own incomplete-isochronous IN
 // interrupt off (UsbDevice::Init()): that one cancels every waiting
 // isochronous IN packet, including one armed for the coming frame -- with
 // the feedback endpoint polled only every 8 ms, every other audio packet.
@@ -785,11 +829,7 @@ bool IsoMissed(uint8_t ep, uint32_t frame)
     const uint32_t ctl = USBx_INEP_FS(ep & 0x0F)->DIEPCTL;
     if(!(ctl & USB_OTG_DIEPCTL_EPENA) || ((ctl >> 16) & 1U) == (frame & 1U))
         return false;
-    HAL_PCD_EP_Abort(&hpcd_USB_OTG_FS, ep);
-    USB_FlushTxFifo(USB_OTG_FS, ep & 0x0F);
-    // Its "disabled" flag answered here: left for the HAL, its flush of the
-    // FIFO would come after the next packet is in, and wipe that too.
-    USBx_INEP_FS(ep & 0x0F)->DIEPINT = USB_OTG_DIEPINT_EPDISD;
+    CancelIn(ep);
     return true;
 }
 
@@ -818,7 +858,31 @@ uint8_t ClassSof(USBD_HandleTypeDef* pdev)
     const uint32_t frame = (USB_OTG_FS_DEVICE->DSTS & USB_OTG_DSTS_FNSOF) >> USB_OTG_DSTS_FNSOF_Pos;
     if(g_in_alt == 1)
         IsoOutRetarget(kAudioIn, frame);
-    if(g_audio_busy && IsoMissed(kAudioOut, frame))
+    // Nothing collected for 20 frames though the computer's listening: a
+    // stale packet can sit in the FIFO, and nothing then gets sent again
+    // until the stream restarts. Flushed and sent afresh, without an abort
+    // (which disables the endpoint: ST's errata ES0392 has a re-enabled
+    // isochronous IN endpoint sending the transfer before) -- as other
+    // Daisy USB audio's watchdog does -- and no aborts for missed frames
+    // meanwhile. (macOS 26 can also stop collecting altogether, every
+    // packet ready and none asked for, until the stream's reopened:
+    // nothing here can help that one.)
+    static uint32_t idle = 0;
+    if(g_audio_alt != 1 || g_audio_collected_now)
+        idle = 0;
+    g_audio_collected_now = false;
+    if(g_audio_alt == 1 && ++idle >= 20)
+    {
+        idle = 0;
+        USBD_LL_FlushEP(pdev, kAudioOut);
+        if(g_audio_busy)
+        {
+            g_ring_r   = g_audio_r0; // its frames again
+            g_out_frac = g_audio_frac0;
+        }
+        g_audio_busy = false; // AudioKick() below sends one afresh
+    }
+    else if(g_audio_busy && g_audio_alt == 1 && idle < 4 && IsoMissed(kAudioOut, frame))
         ClassIsoInIncomplete(pdev, kAudioOut & 0x7F);
     MidiKick(pdev);
     AudioKick(pdev);
@@ -838,7 +902,8 @@ uint8_t ClassIsoInIncomplete(USBD_HandleTypeDef*, uint8_t epnum)
             AudioStart();
         else
         {
-            g_ring_r     = g_ring_r - g_audio_sent;
+            g_ring_r     = g_audio_r0; // read it again from where it began
+            g_out_frac   = g_audio_frac0;
             g_audio_sent = 0;
             g_audio_busy = false;
         }
@@ -988,15 +1053,6 @@ void AudioWrite(const float* l, const float* r, size_t n)
 float g_in_frac  = 0.f;
 float g_in_speed = 1.f;
 float g_in_avg   = (float)kInTarget;
-
-DSY_ITCM_TEXT
-inline float Hermite(float xm1, float x0, float x1, float x2, float t)
-{
-    const float c1 = 0.5f * (x1 - xm1);
-    const float c2 = xm1 - 2.5f * x0 + 2.f * x1 - 0.5f * x2;
-    const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
-    return ((c3 * t + c2) * t + c1) * t + x0;
-}
 
 DSY_ITCM_TEXT
 void AudioRead(float* l, float* r, size_t n)

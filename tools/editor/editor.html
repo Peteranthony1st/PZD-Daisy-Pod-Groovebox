@@ -42,6 +42,12 @@
     border-radius: 6px; cursor: pointer; flex: none;
   }
   #scope canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  header > #listen {
+    margin-left: 0; height: 40px; padding: 0 14px; background: var(--screen); color: var(--dim);
+    border: 3px solid #111114; border-radius: 8px; font-size: 11px; font-weight: 600; letter-spacing: .08em;
+    text-transform: uppercase; cursor: pointer;
+  }
+  header > #listen.on { color: #000; background: var(--text); border-color: var(--text); }
   #scope span {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
     color: var(--dim); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
@@ -98,6 +104,68 @@
   .bigtempo .bpm::after { content: " BPM"; font-size: 14px; color: var(--dim); }
   .bigtempo .bars { font: 700 16px Menlo, ui-monospace, monospace; color: var(--dim); }
   .page.wave { grid-column: 1 / -1; }
+  .glooper { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
+  .glooper .seg button { padding: 6px 12px; }
+  /* Any card folds by its title. */
+  .page > h3 { cursor: pointer; user-select: none; }
+  .page > h3::before { content: "▾"; float: right; color: var(--dim); font-size: 11px; }
+  .page.folded > h3::before { content: "▸"; }
+  .page.folded > *:not(h3) { display: none !important; }
+  .page.folded { align-self: start; }
+  /* The keyboard dock, along the bottom. */
+  body { padding-bottom: 230px; }
+  body.dockfolded { padding-bottom: 48px; }
+  #dock { position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; background: #17171b; border-top: 1px solid var(--line); padding: 8px 16px 10px; }
+  #dock .dbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 12px; color: var(--dim); }
+  #dock .dtitle { color: var(--text); font-weight: 700; letter-spacing: .04em; cursor: pointer; user-select: none; }
+  #dock .dtitle::after { content: " ▾"; color: var(--dim); }
+  body.dockfolded #dock .dtitle::after { content: " ▸"; }
+  body.dockfolded #dock .dbody, body.dockfolded #dock .dopts { display: none; }
+  #dock .grp { display: flex; align-items: center; gap: 4px; }
+  #dock .chips button, #dock .tog {
+    background: var(--panel); color: var(--dim); border: 1px solid var(--line); border-radius: 5px;
+    padding: 3px 7px; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+  }
+  #dock .chips button.on, #dock .tog.on { background: var(--text); color: #000; border-color: var(--text); }
+  #dock .chips button.lo { box-shadow: inset 0 -3px 0 var(--accent); }
+  #dock select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; font: inherit; font-size: 12px; padding: 2px 4px; }
+  #dock .dopts { margin-top: 6px; }
+  #dock .dbody { display: grid; grid-template-columns: 34px 1fr 34px; align-items: stretch; gap: 6px; margin-top: 8px; height: 150px; }
+  #dock .oct { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font-size: 16px; cursor: pointer; }
+  #kbd { position: relative; height: 100%; user-select: none; touch-action: none; }
+  #kbd .w, #kbd .b { position: absolute; top: 0; border-radius: 0 0 5px 5px; }
+  #kbd .w { height: 100%; background: var(--cream); border: 1px solid #9a978f; }
+  #kbd .b { height: 60%; background: #121214; border: 1px solid #000; z-index: 1; }
+  #kbd .w.down { background: #f0a0a0; } #kbd .b.down { background: var(--accent); }
+  #kbd .w span { position: absolute; bottom: 4px; left: 0; right: 0; text-align: center; font-size: 10px; color: #77746c; }
+  #kbd .split { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -2px; background: var(--accent); z-index: 2; pointer-events: none; }
+  #pads { display: grid; grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(3, 1fr); gap: 6px; height: 100%; user-select: none; touch-action: none; }
+  #pads div { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; display: flex; align-items: flex-end; padding: 6px; font-size: 11px; color: var(--dim); cursor: pointer; }
+  #pads div.down { background: var(--accent); color: #fff; }
+  /* Dexed's patches: folders down the side, the open one's names beside. */
+  .page.patches { grid-column: 1 / -1; }
+  .pnow { color: var(--dim); font-size: 12px; margin: -2px 0 8px; }
+  .pnow b { color: var(--text); font-weight: 600; }
+  .pbody { display: grid; grid-template-columns: 230px 1fr; gap: 10px; height: 300px; }
+  .page.patches.few .pbody { height: auto; max-height: 300px; grid-template-columns: 160px 1fr; }
+  .pnames button.busy { border-color: var(--accent); }
+  .pnone { color: var(--dim); font-size: 12px; padding: 6px; grid-column: 1 / -1; }
+  .pfolders, .pnames { overflow-y: auto; background: var(--screen); border-radius: 8px; padding: 6px; }
+  .pfolders small { display: block; color: var(--dim); font-size: 10px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; margin: 8px 4px 4px; }
+  .pfolders small:first-child { margin-top: 2px; }
+  .pfolders button, .pnames button {
+    display: flex; justify-content: space-between; gap: 8px; width: 100%; background: var(--panel); color: var(--text);
+    border: 1px solid transparent; border-radius: 5px; padding: 5px 8px; margin-bottom: 3px; font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+  }
+  .pfolders button span { color: var(--dim); }
+  .pfolders button.on { border-color: var(--text); }
+  .pfolders button.has { color: var(--accent); }
+  .pnames { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 4px; }
+  .pnames button { margin: 0; justify-content: flex-start; font-family: ui-monospace, Menlo, monospace; white-space: pre; }
+  .pnames button span { color: #6a6a70; min-width: 2.2em; }
+  .pnames button:hover { border-color: #8a8a90; }
+  .pnames button.on { background: var(--accent); color: #fff; }
+  .pnames button.on span { color: #ffd0d0; }
   .wavewrap { position: relative; height: 170px; background: #000; border: 4px solid #111114; border-radius: 8px; }
   .wavewrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; cursor: ew-resize; touch-action: none; }
   #wavemsg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 13px; }
@@ -186,6 +254,17 @@
   .boxes.pats button.on { color: #000; border-color: var(--text); }
   .boxes.pats button.next { animation: blink 0.6s steps(2) infinite; }
   @keyframes blink { 50% { background: var(--accent); color: #fff; border-color: var(--accent); } }
+  .tplay {
+    background: var(--panel); color: var(--text); border: 1.5px solid #8a8a90; border-radius: 6px;
+    font: 600 13px/1 inherit; padding: 0 14px; cursor: pointer; white-space: nowrap; min-width: 92px;
+  }
+  .tplay:disabled { color: #6a6a70; border-color: #45454b; cursor: default; }
+  .tplay.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .song { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: center; margin-bottom: 12px; }
+  .song .grp { display: flex; align-items: center; gap: 8px; }
+  .song .tplay { align-self: stretch; }
+  #ssteps button small { display: block; font-size: 10px; font-weight: 400; color: inherit; opacity: .8; }
+  .snote { color: var(--dim); font-size: 12px; }
   #tinfo { color: var(--dim); font-size: 13px; align-self: center; }
   .zoom { margin-left: auto; display: flex; gap: 2px; background: var(--panel); border-radius: 8px; padding: 3px; align-self: center; }
   .zoom button {
@@ -240,8 +319,10 @@
   <div id="scope" title="The Groovebox's output, from its USB audio -- click to turn on or off">
     <canvas id="scopec"></canvas><span id="scopemsg">Scope</span>
   </div>
+  <button id="listen" title="Hear the Groovebox through this computer's speakers or headphones, from its USB audio">Listen</button>
   <div id="status">Starting…</div>
   <button id="reload" hidden>Read again</button>
+  <button id="disk" hidden title="Restart the Groovebox as a USB drive for its SD card (as Global:USB does); it comes back when you eject the drive">USB drive</button>
 </header>
 <div class="rule"></div>
 <div id="help">
@@ -252,11 +333,17 @@
 <section id="gridview" hidden>
   <div class="gbar">
     <div id="tracks" class="boxes"></div>
+    <button id="tplay" class="tplay"></button>
     <div id="patterns" class="boxes pats"></div>
     <div id="tinfo"></div>
     <div class="zoom" title="Zoom: pinch or Cmd+scroll on the grid; Option+scroll for row height">
       <button id="zOut">−</button><button id="zFit">Fit</button><button id="zIn">+</button>
     </div>
+  </div>
+  <div id="song" class="song">
+    <div class="grp"><span class="lbl">Song</span><button id="splay" class="tplay"></button>
+      <div id="ssteps" class="boxes pats"></div><span id="snote" class="snote"></span></div>
+    <div class="grp"><span class="lbl">Scenes</span><div id="scenes" class="boxes pats"></div></div>
   </div>
   <div class="tset">
     <div class="grp"><span class="lbl">Engine</span><div id="tEngine" class="boxes pats"></div></div>
@@ -275,6 +362,26 @@
 </section>
 <div id="rollmenu" hidden></div>
 <div id="engines"></div>
+<div id="dock" hidden>
+  <div class="dbar">
+    <span class="dtitle" id="dtitle">Keyboard</span>
+    <span class="grp">Play <span class="chips" id="dplay"></span></span>
+    <span class="grp"><button class="tog" id="dsplit" title="Two targets: Shift-click a key to set the split point">Split</button>
+      <span class="chips" id="dplay2" hidden></span></span>
+  </div>
+  <div class="dbar dopts">
+    <span class="grp">Chord <select id="dchord"></select></span>
+    <span class="grp" id="dkeyg" hidden>Key <select id="dkey"></select><select id="dscale"><option>Major</option><option>Minor</option></select></span>
+    <button class="tog" id="dkeys" title="Play from the computer keyboard: A–L white keys, W E T Y U O P black, Z/X octave">Computer keys</button>
+    <button class="tog" id="dpadsb" title="Drum pads (on by itself for SMPDR)">Pads</button>
+    <span class="grp" id="dwhat"></span>
+  </div>
+  <div class="dbody">
+    <button class="oct" id="doctdn" title="Octave down (Z)">←</button>
+    <div><div id="kbd"></div><div id="pads" hidden></div></div>
+    <button class="oct" id="doctup" title="Octave up (X)">→</button>
+  </div>
+</div>
 <script>
 "use strict";
 const ID = [0x7D, 0x50, 0x5A];
@@ -379,9 +486,11 @@ function onMessage(e) {
   if (m[0] === 0x06) showValue(r14(m, 1), r21(m, 3), texts(m, 6)[0] || "");
   if (m[0] === 0x15) playhead(m[1], r21(m, 2));
   if (m[0] === 0x16) trackChanged(m[1]);
+  if (m[0] === 0x27) songNews(m);
   if (m[0] === 0x09 && m[1] === 0) resync();
   if (m[0] === 0x35) { wave.pointers = []; for (let k = 0; k < m[1]; k++) wave.pointers.push(r14(m, 2 + 2 * k) / 16383); drawWave(); }
   if (m[0] === 0x36) readWave();
+  if (m[0] === 0x47) snLoaded(m);
   if (bulkTake) bulkTake(m);
   if (waiting && waiting.cmd === m[0]) { const w = waiting; waiting = null; w.resolve(m); }
 }
@@ -408,10 +517,14 @@ async function readAll() {
     build();
     await bulk(0x05, 0x06, count, () => {}, "Reading the values");
     await gridStart();
+    await songStart();
     connected = true;
     status("Connected", "ok");
+    if ($("dock").hidden) dockStart(); else dockUpdate();
+    if (sn.cards.has(view)) snShow(view);
     $("report").hidden = true;
     $("reload").hidden = false;
+    $("disk").hidden = false;
   } catch (err) {
     note("error: " + err.message);
     report();
@@ -577,7 +690,491 @@ function build() {
   for (const g of groups.values()) for (const card of g.pages.values()) addGraph(card);
   engineHeaders(groups);
   globalTiles(groups);
+  patchCards(groups);
+  gridLooper();
+  foldable(document);
   showView(view);
+}
+
+// The looper's on/off on the Grid too: with it off the MIDI tracks don't
+// play (the Pod's clock runs with the looper).
+function gridLooper() {
+  $("glooper")?.remove();
+  const i = settings.findIndex((x) => x.page === "Engines" && x.name === "Looper");
+  if (i < 0) return;
+  const c = control(settings[i], i);
+  const g = document.createElement("div");
+  g.id = "glooper";
+  g.className = "glooper";
+  g.innerHTML = `<span>Looper</span>`;
+  g.title = "The looper and its clock: the MIDI tracks play only while it's on";
+  g.appendChild(c.el);
+  $("tinfo").before(g);
+}
+
+// --- The song and scenes on the Grid ----------------------------------------------
+// As Home's Song and Scenes pages: play the song from the start or from a
+// step (the one playing is lit), stop it, or launch a scene at the loop's
+// next start. Recording and editing them stay on the Pod.
+const song = { mode: 0, step: 0, len: 0, playing: -1, next: -1, used: 0, looper: false, ver: -1, steps: [] };
+async function songStart() {
+  try { songNews(await ask([0x26], 0x27)); } catch (e) {}
+}
+function songNews(m) {
+  const ver = r14(m, 10);
+  Object.assign(song, { mode: m[1], step: m[2], len: m[3], playing: m[4] - 1, next: m[5] - 1,
+                        used: r21(m, 6), looper: !!m[9] });
+  if (ver !== song.ver) { song.ver = ver; readSteps(); } else drawSong();
+}
+async function readSteps() {
+  const steps = [];
+  try {
+    while (true) {
+      const m = await ask([0x28, steps.length], 0x29);
+      for (let i = 3; i + 1 < m.length && steps.length < m[1]; i += 2) steps.push({ scene: m[i], repeats: m[i + 1] });
+      if (steps.length >= m[1] || m.length <= 3) break;
+    }
+  } catch (e) {}
+  song.steps = steps;
+  drawSong();
+}
+function drawSong() {
+  const sp = $("splay");
+  const busy = song.mode > 0;
+  sp.textContent = song.mode === 2 ? "■ Stop rec" : busy ? "■ Stop" : "▶ Play";
+  sp.classList.toggle("on", busy);
+  sp.disabled = !busy && (!song.len || !song.looper);
+  sp.onclick = () => send([0x2A, busy ? 0x7F : 0]);
+  $("snote").textContent = !song.len ? "No song yet: record one on the Pod's Song page"
+                         : !song.looper ? "Turn the Looper on to play" : song.mode === 2 ? "Recording on the Pod" : "";
+  const st = $("ssteps");
+  st.textContent = "";
+  song.steps.forEach((p, i) => {
+    const b = document.createElement("button");
+    b.innerHTML = `${i + 1}<small>S${p.scene + 1}×${p.repeats}</small>`;
+    b.classList.add("has");
+    b.classList.toggle("on", song.mode === 1 && i === song.step);
+    b.title = `Play the song from step ${i + 1} (scene ${p.scene + 1}, ${p.repeats} loop${p.repeats === 1 ? "" : "s"})`;
+    b.disabled = !song.looper;
+    b.addEventListener("click", () => send([0x2A, i]));
+    st.appendChild(b);
+  });
+  const sc = $("scenes");
+  sc.textContent = "";
+  for (let i = 0; i < 16; i++) {
+    const used = !!(song.used >> i & 1);
+    const b = document.createElement("button");
+    b.textContent = i + 1;
+    b.classList.toggle("has", used);
+    b.classList.toggle("on", i === song.playing && song.next < 0);
+    b.classList.toggle("next", i === song.next);
+    b.disabled = !used;
+    b.title = !used ? "Empty scene (save one on the Pod's Scenes page)"
+            : i === song.next ? "Starting at the loop's next start: click again to call it off"
+            : `Launch scene ${i + 1} at the loop's next start`;
+    b.addEventListener("click", () => send([0x2C, i]));
+    sc.appendChild(b);
+  }
+}
+
+// --- Folding cards ---------------------------------------------------------------
+// A card's title folds it; which are folded is remembered on this computer.
+const folded = (() => { try { return new Set(JSON.parse(localStorage.getItem("pzd-folded") || "[]")); } catch (e) { return new Set(); } })();
+function foldable(root) {
+  for (const card of root.querySelectorAll(".page")) {
+    const h = card.querySelector(":scope > h3");
+    if (!h || card.dataset.fold) continue;
+    const sec = card.closest("section.engine");
+    const key = (sec ? sec.id : "grid") + "/" + h.textContent;
+    card.dataset.fold = key;
+    card.classList.toggle("folded", folded.has(key));
+    h.addEventListener("click", () => {
+      card.classList.toggle("folded");
+      if (card.classList.contains("folded")) folded.add(key); else folded.delete(key);
+      try { localStorage.setItem("pzd-folded", JSON.stringify([...folded])); } catch (e) {}
+      if (!card.classList.contains("folded")) showView(view); // redraw its pictures
+    });
+  }
+}
+
+// --- The keyboard dock -------------------------------------------------------------
+// Plays the Pod as its own keys do (22: an engine through its arp, or a
+// track, recorded when armed). "Page" follows the open tab: an engine's
+// tab its engine, the Grid its track, the rest plain MIDI on channel 1
+// (as a USB keyboard). Engines can be layered; Split puts a second target
+// above a key. One velocity: the Pod's keys sound as pressed.
+const ENG = ["GR", "DXA", "DXB", "ENS", "ORG", "SMV", "SMD", "SSW"]; // sequencer.h's numbering
+const VIEW_ENGINE = { "g-Grains": 0, "g-DexedA": 1, "g-DexedB": 2, "g-Ensemble": 3, "g-Organ": 4,
+                      "g-SMPVO": 5, "g-SMPDR": 6, "g-Supersaw": 7 };
+const VEL = 100;
+const CHORDS = { Off: [0], Major: [0, 4, 7], Minor: [0, 3, 7], "7": [0, 4, 7, 10], Maj7: [0, 4, 7, 11],
+                 m7: [0, 3, 7, 10], sus2: [0, 2, 7], sus4: [0, 5, 7], Power: [0, 7, 12], "In key": null };
+const SCALES = { Major: [0, 2, 4, 5, 7, 9, 11], Minor: [0, 2, 3, 5, 7, 8, 10] };
+const kb = { base: 48, split: 60, play: [{ page: true }, { page: true }], held: new Map(), keys: false, pads: false };
+function kbLoad() {
+  try { Object.assign(kb, JSON.parse(localStorage.getItem("pzd-kbd") || "{}"), { held: new Map() }); } catch (e) {}
+}
+function kbSave() {
+  const { base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded } = kb;
+  try { localStorage.setItem("pzd-kbd", JSON.stringify({ base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded })); } catch (e) {}
+}
+// Where one of the two targets sends: [[kind, target]...], or "midi".
+function targetsOf(p) {
+  if (p.track !== undefined) return [[1, p.track]];
+  if (p.engines && p.engines.length) return p.engines.map((e) => [0, e]);
+  if (view === "gridview") return [[1, gt]];
+  if (view in VIEW_ENGINE) return [[0, VIEW_ENGINE[view]]];
+  return "midi";
+}
+function describe(p) {
+  const t = targetsOf(p);
+  if (t === "midi") return "as a USB keyboard";
+  return t.map(([k, x]) => (k ? "M" + (x + 1) : ENG[x])).join(" + ");
+}
+function chordOf(note) {
+  if (kb.chord === "In key") {
+    const sc = SCALES[kb.scale || "Major"], key = +(kb.key || 0);
+    const deg = ((note - key) % 12 + 12) % 12;
+    let i = sc.indexOf(deg);
+    if (i < 0) return [note]; // off the scale: the key alone
+    const out = [];
+    for (let k = 0; k < 3; k++) {
+      const j = i + 2 * k;
+      out.push(note - deg + sc[j % 7] + 12 * Math.floor(j / 7));
+    }
+    return out;
+  }
+  return (CHORDS[kb.chord] || [0]).map((d) => note + d);
+}
+function noteOn(key) {
+  if (kb.held.has(key) || !output) return;
+  const p = kb.play[kb.splitOn && key >= kb.split ? 1 : 0];
+  const t = targetsOf(p);
+  const notes = chordOf(key).filter((n) => n >= 0 && n < 128);
+  const sent = [];
+  for (const n of notes) {
+    if (t === "midi") { output.send([0x90, n, VEL]); sent.push(["midi", 0, n]); }
+    else for (const [k, x] of t) { send([0x22, k, x, n, VEL]); sent.push([k, x, n]); }
+  }
+  kb.held.set(key, sent);
+  kbMark(key, true);
+}
+function noteOff(key) {
+  const sent = kb.held.get(key);
+  if (!sent) return;
+  kb.held.delete(key);
+  for (const [k, x, n] of sent) {
+    if (k === "midi") output.send([0x80, n, 0]); else send([0x22, k, x, n, 0]);
+  }
+  kbMark(key, false);
+}
+function allOff() { for (const key of [...kb.held.keys()]) noteOff(key); }
+function kbMark(key, on) {
+  // The one showing: the pads share notes with the (hidden) keys.
+  const el = ($("pads").hidden ? $("kbd") : $("pads")).querySelector(`[data-n="${key}"]`);
+  if (el) el.classList.toggle("down", on);
+}
+// The keys: as many octaves as fit, from kb.base.
+function drawKeys() {
+  const box = $("kbd");
+  box.textContent = "";
+  const w = box.clientWidth || 1200, WK = 30;
+  const whites = Math.max(14, Math.floor(w / WK));
+  const ww = w / whites;
+  let n = kb.base, x = 0;
+  for (let i = 0; i < whites; n++) {
+    const black = [1, 3, 6, 8, 10].includes(n % 12);
+    const k = document.createElement("div");
+    k.className = black ? "b" : "w";
+    k.dataset.n = n;
+    if (black) { k.style.left = x - ww * 0.32 + "px"; k.style.width = ww * 0.64 + "px"; }
+    else {
+      k.style.left = x + "px"; k.style.width = ww + "px"; x += ww; i++;
+      if (n % 12 === 0) k.innerHTML = `<span>C${n / 12 - 1}</span>`;
+    }
+    box.appendChild(k);
+  }
+  if (kb.splitOn) {
+    const sk = box.querySelector(`[data-n="${kb.split}"]`);
+    if (sk) { const m = document.createElement("div"); m.className = "split"; m.style.left = sk.style.left; box.appendChild(m); }
+  }
+  for (const key of kb.held.keys()) kbMark(key, true);
+}
+// Pads: 24, as SMPDR's grid -- pad 1 (C2) bottom left.
+function drawPads() {
+  const box = $("pads");
+  box.textContent = "";
+  for (let r = 2; r >= 0; r--)
+    for (let c = 0; c < 8; c++) {
+      const i = r * 8 + c, d = document.createElement("div");
+      d.dataset.n = 36 + i;
+      d.textContent = "Pad " + (i + 1);
+      box.appendChild(d);
+    }
+}
+function padsShown() {
+  const t = targetsOf(kb.play[0]);
+  return kb.pads || (Array.isArray(t) && t.length === 1 && ((t[0][0] === 0 && t[0][1] === 6) ||
+         (t[0][0] === 1 && infos[t[0][1]] && infos[t[0][1]].engine === 6)));
+}
+function dockUpdate() {
+  const pads = padsShown();
+  $("kbd").hidden = pads;
+  $("pads").hidden = !pads;
+  $("dpadsb").classList.toggle("on", pads);
+  for (const id of ["doctdn", "doctup"]) $(id).style.visibility = pads ? "hidden" : "";
+  $("dsplit").classList.toggle("on", !!kb.splitOn);
+  $("dplay2").hidden = !kb.splitOn;
+  $("dkeys").classList.toggle("on", !!kb.keys);
+  $("dkeyg").hidden = kb.chord !== "In key";
+  document.body.classList.toggle("dockfolded", !!kb.dockFolded);
+  for (const [i, id] of [[0, "dplay"], [1, "dplay2"]]) {
+    const p = kb.play[i];
+    for (const b of $(id).children) {
+      const v = b.dataset.v;
+      b.classList.toggle("on", v === "page" ? !p.engines?.length && p.track === undefined
+        : v[0] === "e" ? !!p.engines?.includes(+v.slice(1)) : p.track === +v.slice(1));
+    }
+  }
+  const lo = describe(kb.play[0]), hi = describe(kb.play[1]);
+  $("dwhat").textContent = "→ " + (kb.splitOn ? `${lo} below ${NAMES[kb.split % 12]}${Math.floor(kb.split / 12) - 1}, ${hi} above` : lo);
+  if (pads) drawPads(); else drawKeys();
+}
+function playChips(id, i) {
+  const box = $(id);
+  box.textContent = "";
+  const add = (v, label) => {
+    const b = document.createElement("button");
+    b.dataset.v = v; b.textContent = label;
+    b.addEventListener("click", () => {
+      allOff();
+      const p = kb.play[i];
+      if (v === "page") kb.play[i] = { page: true };
+      else if (v[0] === "e") {
+        const e = +v.slice(1), list = (p.engines || []).filter((x) => x !== e);
+        if (!(p.engines || []).includes(e)) list.push(e);
+        kb.play[i] = list.length ? { engines: list } : { page: true };
+      } else kb.play[i] = { track: +v.slice(1) };
+      kbSave(); dockUpdate();
+    });
+    box.appendChild(b);
+  };
+  add("page", "Page");
+  ENG.forEach((n, e) => add("e" + e, n));
+  for (let t = 0; t < 8; t++) add("t" + t, "M" + (t + 1));
+}
+function dockStart() {
+  kbLoad();
+  $("dock").hidden = false;
+  playChips("dplay", 0);
+  playChips("dplay2", 1);
+  for (const c of Object.keys(CHORDS)) $("dchord").add(new Option(c));
+  NAMES.forEach((n, i) => $("dkey").add(new Option(n, i)));
+  $("dchord").value = kb.chord || "Off";
+  $("dkey").value = kb.key || 0;
+  $("dscale").value = kb.scale || "Major";
+  $("dchord").addEventListener("change", (e) => { allOff(); kb.chord = e.target.value; kbSave(); dockUpdate(); });
+  $("dkey").addEventListener("change", (e) => { kb.key = +e.target.value; kbSave(); });
+  $("dscale").addEventListener("change", (e) => { kb.scale = e.target.value; kbSave(); });
+  $("dtitle").addEventListener("click", () => { allOff(); kb.dockFolded = !kb.dockFolded; kbSave(); dockUpdate(); });
+  $("dsplit").addEventListener("click", () => { allOff(); kb.splitOn = !kb.splitOn; kbSave(); dockUpdate(); });
+  $("dkeys").addEventListener("click", () => { allOff(); kb.keys = !kb.keys; kbSave(); dockUpdate(); });
+  $("dpadsb").addEventListener("click", () => { allOff(); kb.pads = !padsShown(); kbSave(); dockUpdate(); });
+  const oct = (d) => { allOff(); kb.base = Math.max(12, Math.min(96, kb.base + 12 * d)); kbSave(); dockUpdate(); };
+  $("doctdn").addEventListener("click", () => oct(-1));
+  $("doctup").addEventListener("click", () => oct(1));
+  // Mouse (or touch): press, slide across for a glissando, let go.
+  let dragging = false;
+  const keyAt = (e) => { const el = document.elementFromPoint(e.clientX, e.clientY); return el && el.dataset.n !== undefined && (el.closest("#kbd") || el.closest("#pads")) ? +el.dataset.n : null; };
+  const down = (e) => {
+    const n = keyAt(e);
+    if (n === null) return;
+    e.preventDefault();
+    if (e.shiftKey && !$("kbd").hidden) { kb.split = n; kbSave(); dockUpdate(); return; }
+    dragging = n;
+    noteOn(n);
+  };
+  for (const id of ["kbd", "pads"]) $(id).addEventListener("pointerdown", down);
+  addEventListener("pointermove", (e) => {
+    if (dragging === false) return;
+    const n = keyAt(e);
+    if (n !== null && n !== dragging) { noteOff(dragging); dragging = n; noteOn(n); }
+  });
+  addEventListener("pointerup", () => { if (dragging !== false) { noteOff(dragging); dragging = false; } });
+  // The computer's keys: A W S E D F T G Y H U J K O L P ; ' -- a piano row.
+  const MAP = "awsedftgyhujkolp;'";
+  addEventListener("keydown", (e) => {
+    if (!kb.keys || e.metaKey || e.ctrlKey || e.altKey || e.repeat || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
+    const k = e.key.toLowerCase();
+    if (k === "z" || k === "x") { oct(k === "z" ? -1 : 1); e.preventDefault(); return; }
+    const i = MAP.indexOf(k);
+    if (i >= 0) { e.preventDefault(); noteOn(kb.base + 12 + i); }
+  });
+  addEventListener("keyup", (e) => {
+    const i = MAP.indexOf(e.key.toLowerCase());
+    if (i >= 0) noteOff(kb.base + 12 + i);
+  });
+  // Nothing left sounding when the page loses the keys or the mouse.
+  addEventListener("blur", allOff);
+  document.addEventListener("visibilitychange", () => { if (document.hidden) allOff(); });
+  addEventListener("resize", () => { if (!$("kbd").hidden) drawKeys(); });
+  dockUpdate();
+}
+
+// --- Each engine's sounds -------------------------------------------------------
+// A browser on Grains', Dexed A's, Dexed B's, Ensemble's, Organ's, Supersaw's, SMPVO's
+// and SMPDR's pages: the folders the Pod's Preset page lists (Dexed: Roms,
+// Dexed, each import, User; SMPVO: its Sounds, Captured and Multi banks;
+// SMPDR: its Kits and Breaks; Grains: Starter, each Captured bank, User; the
+// others: Factory and User) and the sounds in the open one. A sample or a
+// Grains preset takes the Pod a moment to load from its card. A click loads one, as the Pod's Preset page does; loading on the Pod
+// moves the highlight too. Read from the Pod when first shown, then kept.
+// e: the engine in the Pod's numbering (as ENG).
+const SOUND_CARDS = [["Grains", 0], ["Dexed A", 1], ["Dexed B", 2], ["Ensemble", 3], ["Organ", 4], ["Supersaw", 7],
+                     ["SMPVO", 5], ["SMPDR", 6], ["Global", 8]];
+const PERF = 8; // not an engine: the Performances (Global:Perf's folders), on Global
+const isDexed = e => e === 1 || e === 2;
+const fromCard = e => e === 0 || e === 5 || e === 6 || e === PERF; // slow loads: audio from the card
+// Each folder kind's heading in the list.
+const SOUND_KINDS = { 0: ["Starter", "Captured", "User"], 1: ["Roms", "Dexed", "Imports", "User"], 2: ["Roms", "Dexed", "Imports", "User"],
+                      5: ["Sounds", "Captured", "Multi"], 6: ["Kits", "Breaks"],
+                      [PERF]: ["Demos", "Earlier", "Banks"] };
+const CARD_TITLE = { 1: "Patches", 2: "Patches", 5: "Sounds", 6: "Kits", [PERF]: "Performances" };
+const sn = { lists: new Map(), loaded: new Map(), cards: new Map() };
+// Dexed A and B share one list of folders and patches.
+const listOf = e => {
+  const k = e === 2 ? 1 : e;
+  if (!sn.lists.has(k)) sn.lists.set(k, { folders: null, names: new Map() });
+  return sn.lists.get(k);
+};
+function patchCards(groups) {
+  sn.cards.clear();
+  sn.lists.clear();
+  sn.loaded.clear();
+  for (const [name, e] of SOUND_CARDS) {
+    const g = groups.get(name);
+    if (!g) continue;
+    const box = document.createElement("section");
+    box.className = "page patches" + (SOUND_KINDS[e] ? "" : " few");
+    box.innerHTML = `<h3>${CARD_TITLE[e] || "Presets"}</h3><div class="pnow">Reading…</div>
+      <div class="pbody"><div class="pfolders"></div><div class="pnames"></div></div>`;
+    const pages = g.sec.querySelector(".pages");
+    pages.insertBefore(box, pages.firstChild);
+    sn.cards.set(g.sec.id, { e, box, f: -1 });
+  }
+}
+const snText = (m, i) => { let s = ""; while (i < m.length && m[i] !== 0) s += String.fromCharCode(m[i++]); return [s, i + 1]; };
+async function snReadFolders(e) {
+  const list = [];
+  for (let n = 1; list.length < n; ) {
+    const m = await ask([0x40, e, ...n14(list.length)], 0x41);
+    n = r14(m, 2);
+    const before = list.length;
+    for (let i = 6; i < m.length && list.length < n; ) {
+      const kind = m[i], count = r14(m, i + 1);
+      const [name, j] = snText(m, i + 3);
+      list.push({ kind, count, name });
+      i = j;
+    }
+    if (list.length === before) break;
+  }
+  listOf(e).folders = list;
+}
+async function snReadNames(e, f) {
+  const names = listOf(e).names;
+  if (names.has(f)) return names.get(f);
+  const list = [];
+  for (let n = 1; list.length < n; ) {
+    const m = await ask([0x42, e, ...n14(f), ...n14(list.length)], 0x43);
+    n = r14(m, 4);
+    const before = list.length;
+    for (let i = 8; i < m.length && list.length < n; ) {
+      const slot = r21(m, i);
+      const [name, j] = snText(m, i + 3);
+      list.push({ slot, name });
+      i = j;
+    }
+    if (list.length === before) break;
+  }
+  names.set(f, list);
+  return list;
+}
+// 47: what an engine has loaded (an answer, or news from the Pod).
+function snLoaded(m) {
+  const e = m[1];
+  sn.loaded.set(e, { slot: r21(m, 2), f: r14(m, 5) === 16383 ? -1 : r14(m, 5), name: snText(m, 7)[0] });
+  for (const card of sn.cards.values()) if (card.e === e && card.f >= 0) snDraw(card);
+}
+async function snShow(id) {
+  const card = sn.cards.get(id);
+  if (!card || !connected) return;
+  try {
+    if (!listOf(card.e).folders) await snReadFolders(card.e);
+    // The answer goes through snLoaded(); news about another engine can
+    // arrive first, so ask until this one's is in.
+    for (let t = 0; t < 3 && !sn.loaded.has(card.e); t++) await ask([0x46, card.e], 0x47);
+    if (card.f < 0) card.f = Math.max(0, sn.loaded.get(card.e).f);
+    snDraw(card);
+  } catch (err) {
+    card.box.querySelector(".pnow").textContent = "The Groovebox didn't answer — Read again to retry";
+  }
+}
+async function snDraw(card) {
+  const now = sn.loaded.get(card.e), { folders } = listOf(card.e);
+  const where = now && now.f >= 0 && folders ? ` · ${folders[now.f].name}` : "";
+  card.box.querySelector(".pnow").innerHTML = now ? `Loaded: <b></b>${where}` : "";
+  if (now) card.box.querySelector(".pnow b").textContent = now.name;
+  const fl = card.box.querySelector(".pfolders");
+  if (!fl.childElementCount && folders) {
+    let kind = -1;
+    folders.forEach((fo, f) => {
+      if (SOUND_KINDS[card.e] && fo.kind !== kind) {
+        kind = fo.kind;
+        const h = document.createElement("small");
+        h.textContent = SOUND_KINDS[card.e][kind];
+        fl.appendChild(h);
+      }
+      const b = document.createElement("button");
+      b.innerHTML = `<b></b><span>${fo.count}</span>`;
+      b.firstChild.textContent = fo.name;
+      b.dataset.f = f;
+      b.addEventListener("click", () => { card.f = f; snDraw(card); });
+      fl.appendChild(b);
+    });
+  }
+  for (const b of fl.querySelectorAll("button")) {
+    b.classList.toggle("on", +b.dataset.f === card.f);
+    b.classList.toggle("has", !!now && +b.dataset.f === now.f);
+  }
+  const f = card.f;
+  const list = await snReadNames(card.e, f).catch(() => []);
+  if (card.f !== f) return; // another folder picked meanwhile
+  const nl = card.box.querySelector(".pnames");
+  if (nl.dataset.f !== String(f)) {
+    nl.textContent = "";
+    nl.dataset.f = f;
+    if (!list.length) nl.innerHTML = `<i class="pnone">Nothing saved here yet</i>`;
+    list.forEach((p, k) => {
+      const b = document.createElement("button");
+      b.innerHTML = `<span>${k + 1}</span><b></b>`;
+      b.lastChild.textContent = p.name || "—";
+      b.dataset.slot = p.slot;
+      b.title = card.e === PERF ? "Load this Performance (replaces everything on the Groovebox)" : "Load into " + ENG[card.e];
+      b.addEventListener("click", () => {
+        // Audio loads from the Pod's card: show it's on its way.
+        if (fromCard(card.e)) {
+          card.box.querySelector(".pnow").textContent = `Loading ${p.name}…`;
+          b.classList.add("busy");
+        }
+        send([0x44, card.e, ...n21(p.slot)]);
+      });
+      nl.appendChild(b);
+    });
+  }
+  for (const b of nl.querySelectorAll("button")) {
+    b.classList.toggle("on", !!now && +b.dataset.slot === now.slot);
+    b.classList.remove("busy");
+  }
 }
 
 // A setting's control and its readout. compact: an operator cell.
@@ -1230,6 +1827,8 @@ function showView(v) {
   const grains = v === "g-Grains";
   if (grains !== wave.watching && connected) { wave.watching = grains; send([0x34, grains ? 1 : 0]); }
   if (grains) { if (!wave.data) readWave(); drawWave(); }
+  if (sn.cards.has(v)) snShow(v);
+  if (!$("dock").hidden) { allOff(); dockUpdate(); }
 }
 $("nav").firstElementChild.addEventListener("click", () => showView("gridview"));
 
@@ -1400,6 +1999,15 @@ function buildTabs() {
   });
   const inf = info();
   if (!inf) return;
+  // Play/pause, as B1 on the track's Home box.
+  const tp = $("tplay");
+  const TAP = ["▶ Play", "‖ Pause", "▶ Play", "Cancel count-in", "End take"];
+  tp.textContent = TAP[inf.state] || "▶ Play";
+  tp.disabled = inf.state === 0;
+  tp.classList.toggle("on", inf.state === 1);
+  tp.title = inf.state === 0 ? "Nothing recorded on this track yet"
+           : `M${gt + 1}: ${["", "pause it", "play it", "cancel the count-in", "end the recording"][inf.state]} (as B1 on the Pod)`;
+  tp.onclick = () => send([0x24, gt]);
   const pa = $("patterns");
   pa.textContent = "";
   for (let p = 0; p < 8; p++) {
@@ -1995,19 +2603,30 @@ window.addEventListener("mousemove", (e) => { if (drag && drag.mode === "vel") s
 // signal as sent.
 
 let scope = null; // {ctx, stream, an, buf}
+// The Groovebox's USB audio as a stream, or null. The stream Chrome hands
+// over first is the device chosen in its prompt: if that's the Pod (its
+// name says PZD), it's used as it is -- opened from a file, Chrome may not
+// list the other devices' names at all. Otherwise the Pod is looked up
+// by name and opened.
+const POD_AUDIO = { channelCount: 2, echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+async function podStream() {
+  const first = await navigator.mediaDevices.getUserMedia({ audio: { ...POD_AUDIO } });
+  const track = first.getAudioTracks()[0];
+  if (track && /pzd/i.test(track.label)) return first;
+  first.getTracks().forEach((t) => t.stop());
+  const dev = (await navigator.mediaDevices.enumerateDevices())
+    .find((d) => d.kind === "audioinput" && /pzd/i.test(d.label));
+  if (!dev) return null;
+  return navigator.mediaDevices.getUserMedia({ audio: { ...POD_AUDIO, deviceId: { exact: dev.deviceId } } });
+}
+const POD_PICK = "Pick PZD Groovebox: the mic icon in the address bar";
+
 async function scopeOn() {
   const msg = $("scopemsg");
   msg.textContent = "Opening…";
   try {
-    // Device names are only listed once audio input is allowed.
-    const first = await navigator.mediaDevices.getUserMedia({ audio: true });
-    first.getTracks().forEach((t) => t.stop());
-    const dev = (await navigator.mediaDevices.enumerateDevices())
-      .find((d) => d.kind === "audioinput" && /pzd/i.test(d.label));
-    if (!dev) { msg.textContent = "No Groovebox audio"; return; }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: {
-      deviceId: { exact: dev.deviceId }, channelCount: 2,
-      echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const stream = await podStream();
+    if (!stream) { msg.textContent = POD_PICK; return; }
     const ctx = new AudioContext({ sampleRate: 48000 });
     const an = ctx.createAnalyser();
     an.fftSize = 2048;
@@ -2030,6 +2649,43 @@ function scopeOff() {
   $("scopemsg").textContent = "Scope";
 }
 $("scope").addEventListener("click", () => (scope ? scopeOff() : scopeOn()));
+
+// Listen: the Groovebox's USB audio played out of this computer, for when
+// the Pod's own outputs aren't what you're listening on. Its own stream
+// (the scope's is unaffected), through a media element rather than an
+// AudioContext: the Groovebox's clock and this computer's output never
+// quite agree, and the element's player follows the difference (a hair
+// faster or slower) where an AudioContext only has a small fixed buffer
+// -- one hiccup there (a busy page) left it crackling until restarted.
+let listen = null;
+async function listenOn() {
+  const b = $("listen");
+  b.textContent = "Opening…";
+  try {
+    const stream = await podStream();
+    if (!stream) { b.textContent = "Listen"; status(POD_PICK, "bad"); return; }
+    const el = new Audio();
+    el.srcObject = stream;
+    await el.play();
+    listen = { el, stream };
+    b.textContent = "Listening";
+    b.classList.add("on");
+  } catch (e) {
+    b.textContent = "Audio not allowed";
+    setTimeout(() => (b.textContent = "Listen"), 2500);
+  }
+}
+function listenOff() {
+  if (!listen) return;
+  listen.el.pause();
+  listen.el.srcObject = null;
+  listen.stream.getTracks().forEach((t) => t.stop());
+  listen = null;
+  $("listen").textContent = "Listen";
+  $("listen").classList.remove("on");
+}
+$("listen").addEventListener("click", () => (listen ? listenOff() : listenOn()));
+
 
 function drawScope() {
   if (!scope) return;
@@ -2089,6 +2745,19 @@ function findPorts(access) {
 }
 
 $("reload").addEventListener("click", readAll);
+// The card as a USB drive, as Global:USB's B2: the Pod restarts as one
+// (what's not saved on it is lost, as there), and comes back as the
+// Groovebox when the drive's ejected.
+$("disk").addEventListener("click", async () => {
+  if (!confirm("Restart the Groovebox as a USB drive for its SD card?\n\nAnything not saved on the Groovebox is lost, as when Global:USB does it. It comes back as the Groovebox when you eject the drive; then quit Chrome (Cmd+Q) and open the editor again.")) return;
+  try {
+    const m = await ask([0x38], 0x39);
+    const why = texts(m, 1)[0] || "";
+    if (why) { status("No USB drive: " + why, "bad"); return; }
+    listenOff();
+    status("Restarting as a USB drive…", "ok");
+  } catch (e) { status("The Groovebox didn't answer", "bad"); }
+});
 
 if (!navigator.requestMIDIAccess) {
   status("This browser has no Web MIDI — use Chrome", "bad");

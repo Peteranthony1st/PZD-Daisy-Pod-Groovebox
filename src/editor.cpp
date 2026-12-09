@@ -13,6 +13,7 @@
 #include "tempo_clock.h"
 #include "audio_engine.h"
 #include "sequencer.h"
+#include "usb_device.h"
 
 namespace
 {
@@ -781,6 +782,604 @@ struct EditorUi
 #undef MIX_CH
 #undef DUCK_AMT
 #undef ARP_ROWS
+
+    // --- Global:USB's drive ------------------------------------------------
+    // Why the Pod can't restart as a USB drive now (nullptr: it can) -- the
+    // checks Global:USB's B2 makes.
+    static const char* DiskRefusal(Ui* u)
+    {
+        if(u->live_open_)
+            return "Stop the export first";
+        if(!PerformanceStore::IsCardPresent())
+            return "No SD card";
+        return nullptr;
+    }
+
+    // --- The song and scenes (Home's Song and Scenes pages) ----------------
+    // 0 stopped, 1 playing, 2 recording.
+    static int SongMode(Ui* u) { return u->song_rec_ ? 2 : u->song_playing_ ? 1 : 0; }
+    static int SongStepPlaying(Ui* u) { return u->song_step_; }
+    static const Song& SongOf(Ui* u) { return u->song_; }
+    static int  ScenePlaying(Ui* u) { return u->scene_playing_; }
+    static int  SceneNext(Ui* u) { return u->scene_next_; }
+    static bool SceneUsed(Ui* u, int i) { return u->scenes_[i].used != 0; }
+    static bool LooperOn(Ui* u) { return u->IsLooperEnabled(); }
+    // As B1 on the Song page: plays from `from`, or stops.
+    static void SongPlay(Ui* u, int from)
+    {
+        if(u->song_rec_)
+            u->StopSongRecord();
+        else if(u->song_playing_)
+            u->StopSong();
+        if(from >= 0)
+            u->StartSong(from);
+    }
+    // As B1 on the Scenes page: launches it at the loop's next start
+    // (again before then calls it off).
+    static void LaunchScene(Ui* u, int i)
+    {
+        if(i >= 0 && i < kScenes)
+            u->LaunchScene(i);
+    }
+
+    // --- Dexed's patches, for the editor's browser ------------------------
+    // The folders in the Pod's Preset page's order: the factory categories
+    // (Roms 1-4, then Dexed's own), each import folder, then User.
+    static void DexedRefresh(Ui* u) { u->RefreshDexedPresetSlots(); }
+    static int  DexedFolders(Ui* u) { return DexedSynth::kNumFactoryCategories + u->dexed_import_folder_count_ + 1; }
+    // Folder f: its kind (0 Roms, 1 Dexed, 2 an import, 3 User), name and
+    // how many patches.
+    static int DexedFolder(Ui* u, int f, int* kind, const char** name)
+    {
+        if(f < DexedSynth::kNumFactoryCategories)
+        {
+            *kind = f < DexedSynth::kNumRomCategories ? 0 : 1;
+            *name = DexedSynth::GetFactoryCategoryName(f);
+            return DexedSynth::GetFactoryCategoryCount(f);
+        }
+        f -= DexedSynth::kNumFactoryCategories;
+        if(f < u->dexed_import_folder_count_)
+        {
+            const PerformanceStore::DexedImportFolder& d = u->dexed_import_folders_[f];
+            *kind = 2;
+            *name = d.name;
+            return d.last_slot - d.first_slot + 1;
+        }
+        *kind = 3;
+        *name = "User";
+        return u->dexed_preset_user_slot_count_;
+    }
+    // The i-th patch of folder f, as the Pod's slot number (-1: none).
+    static int DexedSlotAt(Ui* u, int f, int i)
+    {
+        int kind;
+        const char* name;
+        if(i < 0 || i >= DexedFolder(u, f, &kind, &name))
+            return -1;
+        if(kind < 2)
+            return DexedSynth::GetFactoryCategorySlot(f, i);
+        if(kind == 2)
+            return u->dexed_import_folders_[f - DexedSynth::kNumFactoryCategories].first_slot + i;
+        return u->dexed_preset_user_slots_[i];
+    }
+    // The folder a slot is in (-1: none, e.g. INIT VOICE).
+    static int DexedFolderOf(Ui* u, int slot)
+    {
+        if(slot < 1)
+            return -1;
+        if(slot <= DexedSynth::GetNumFactoryPresets())
+            for(int c = 0; c < DexedSynth::kNumFactoryCategories; c++)
+            {
+                const int first = DexedSynth::GetFactoryCategorySlot(c, 0);
+                if(slot >= first && slot < first + DexedSynth::GetFactoryCategoryCount(c))
+                    return c;
+            }
+        for(int j = 0; j < u->dexed_import_folder_count_; j++)
+            if(slot >= u->dexed_import_folders_[j].first_slot && slot <= u->dexed_import_folders_[j].last_slot)
+                return DexedSynth::kNumFactoryCategories + j;
+        return DexedSynth::kNumFactoryCategories + u->dexed_import_folder_count_;
+    }
+    static const char* DexedName(Ui* u, int slot) { return u->DexedSlotName(slot); }
+    // What DXD-A (0) or DXD-B (1) has loaded.
+    static int DexedLoaded(Ui* u, int e)
+    {
+        return u->dexed_active_ == e ? u->dexed_loaded_preset_slot_ : u->dexed_parked_slot_;
+    }
+    // Loads a patch into DXD-A or DXD-B as its Preset page does, then
+    // puts back whichever engine the Pod's pages were showing.
+    static void DexedLoad(Ui* u, int e, int slot)
+    {
+        const int was = u->dexed_active_;
+        u->SelectDexedEngine(e);
+        u->LoadDexedSlot(slot);
+        u->SelectDexedEngine(was);
+    }
+
+    // --- Every engine's sounds, for the editor's browser ------------------
+    // e is the engine in the sequencer's numbering. Dexed A and B have the
+    // folders above; Supersaw, Ensemble and Organ a Factory folder and a
+    // User one. The User lists are the editor's own copies: Ensemble and
+    // Organ share the Pod's (it holds whichever engine its pages show).
+    static constexpr int kMaxUser = PerformanceStore::kMaxEnsemblePresets;
+    static inline int    user_[3][kMaxUser] = {}; // Ensemble, Organ, Supersaw
+    static inline int    user_count_[3]     = {};
+    static int  UserList(int e) { return e == MidiSequencer::kOrgan ? 1 : e == MidiSequencer::kSupersaw ? 2 : 0; }
+    static bool Dexed(int e) { return e == MidiSequencer::kDexedA || e == MidiSequencer::kDexedB; }
+    static bool Sampler(int e) { return e == MidiSequencer::kSmpvo || e == MidiSequencer::kSmpdr; }
+    static bool Grains(int e) { return e == MidiSequencer::kGrains; }
+    // Not an engine: the Performances, on the same messages.
+    static constexpr int kPerf = MidiSequencer::kNumEngines;
+    static bool Perf(int e) { return e == kPerf; }
+    static bool Browsable(Ui* u, int e)
+    {
+        return Dexed(e) || Perf(e) || (Grains(e) && u->granular_) || (Sampler(e) && u->sample_synth_engines_[SmpFace(e)])
+               || (e == MidiSequencer::kSupersaw && u->supersaw_)
+               || ((e == MidiSequencer::kEnsemble || e == MidiSequencer::kOrgan)
+                   && u->ensemble_engines_[e == MidiSequencer::kOrgan ? 1 : 0]);
+    }
+    // --- Performances -----------------------------------------------------
+    // Global:Perf's folders: the demos, Earlier, each bank (kind 0, 1, 2),
+    // a save by its own slot number (see PerformanceStore).
+    static inline int pf_groups_[Ui::kMaxGroups] = {}, pf_counts_[Ui::kMaxGroups] = {};
+    static inline int pf_group_count_ = 0;
+    static inline int pf_items_[PerformanceStore::kMaxSlots] = {};
+    static inline int pf_item_count_ = 0, pf_items_f_ = -1;
+    static void PfRefresh()
+    {
+        pf_group_count_ = PerformanceStore::ListSlotGroups(pf_groups_, pf_counts_, Ui::kMaxGroups);
+        pf_items_f_     = -1;
+    }
+    static int PfItems(int f)
+    {
+        if(f < 0 || f >= pf_group_count_)
+            return 0;
+        if(pf_items_f_ != f)
+        {
+            pf_item_count_ = PerformanceStore::ListSlotsIn(pf_groups_[f], pf_items_, PerformanceStore::kMaxSlots);
+            pf_items_f_    = f;
+        }
+        return pf_item_count_;
+    }
+    static int PfFolder(int f, int* kind, const char** name)
+    {
+        static char label[12];
+        const int   g = pf_groups_[f];
+        *kind = g == PerformanceStore::kGroupDemos ? 0 : g == PerformanceStore::kGroupEarlier ? 1 : 2;
+        if(*kind == 2)
+            snprintf(label, sizeof(label), "Bank %d", g);
+        *name = *kind == 0 ? "Demos" : *kind == 1 ? "Earlier" : label;
+        return pf_counts_[f];
+    }
+    static int PfFolderOf(int slot)
+    {
+        if(slot < 1)
+            return -1;
+        if(pf_group_count_ == 0)
+            PfRefresh();
+        const int g = PerformanceStore::GroupOf(slot);
+        for(int f = 0; f < pf_group_count_; f++)
+            if(pf_groups_[f] == g)
+                return f;
+        return -1;
+    }
+
+    // --- Grains' presets --------------------------------------------------
+    // The Preset page's folders (Starter, each Captured bank: kind 0, 1)
+    // then the User page's saves (kind 2). A library preset is numbered
+    // folder * kGrPerFolder + item + 1; a User save kGrUser + its slot.
+    static constexpr int kGrPerFolder = PerformanceStore::kGranularCapturedPerBank;
+    static constexpr int kGrUser      = 1 << 20;
+    static inline uint8_t gr_banks_[PerformanceStore::kMaxGranularCapturedBanks] = {};
+    static inline int     gr_bank_count_ = 0;
+    static inline int     gr_user_[PerformanceStore::kMaxGranularPresets] = {};
+    static inline int     gr_user_count_ = 0;
+    static inline char    gr_names_[kGrPerFolder][PerformanceStore::kMaxGranularLibNameLen + 1] = {};
+    static inline int     gr_names_count_ = 0, gr_names_f_ = -1;
+    static void GrRefresh()
+    {
+        gr_bank_count_ = PerformanceStore::ListGranularCapturedBanks(gr_banks_, PerformanceStore::kMaxGranularCapturedBanks);
+        gr_user_count_ = PerformanceStore::ListGranularPresets(gr_user_, PerformanceStore::kMaxGranularPresets);
+        gr_names_f_    = -1;
+    }
+    static int  GrFolders() { return 1 + gr_bank_count_ + 1; }
+    static bool GrUserFolder(int f) { return f == 1 + gr_bank_count_; }
+    static void GrFolderDir(int f, char* out, size_t size)
+    {
+        if(f == 0)
+            snprintf(out, size, "%s", PerformanceStore::kGranularStarterFolder);
+        else
+            snprintf(out, size, "CAPTURED%d", gr_banks_[f - 1]);
+    }
+    static int GrNames(int f)
+    {
+        if(f < 0 || f > gr_bank_count_)
+            return 0;
+        if(gr_names_f_ != f)
+        {
+            char dir[16];
+            GrFolderDir(f, dir, sizeof(dir));
+            gr_names_count_ = PerformanceStore::ListGranularLibraryItems(dir, gr_names_, kGrPerFolder);
+            gr_names_f_     = f;
+        }
+        return gr_names_count_;
+    }
+    static int GrFolder(int f, int* kind, const char** name)
+    {
+        static char label[20];
+        if(GrUserFolder(f))
+        {
+            *kind = 2;
+            *name = "User";
+            return gr_user_count_;
+        }
+        *kind = f == 0 ? 0 : 1;
+        if(f == 0)
+            snprintf(label, sizeof(label), "Starter");
+        else
+            snprintf(label, sizeof(label), "Captured %d", gr_banks_[f - 1]);
+        *name = label;
+        return GrNames(f);
+    }
+    static int GrSlotAt(int f, int i)
+    {
+        if(GrUserFolder(f))
+            return i >= 0 && i < gr_user_count_ ? kGrUser + gr_user_[i] : -1;
+        return i >= 0 && i < GrNames(f) ? f * kGrPerFolder + i + 1 : -1;
+    }
+    static void GrName(Ui* u, int slot, char* out, size_t size)
+    {
+        if(slot >= kGrUser)
+            snprintf(out, size, "GRAINS%d", slot - kGrUser);
+        else if(slot >= 1)
+        {
+            const int f = (slot - 1) / kGrPerFolder, i = (slot - 1) % kGrPerFolder;
+            if(i < GrNames(f))
+                Ui::GranularLibDisplayName(gr_names_[i], out, size);
+            else
+                snprintf(out, size, "?");
+        }
+        else
+            u->LiveSnapEngineName(0, out, size); // Empty / Capture
+    }
+    static int GrLoaded(Ui* u)
+    {
+        if(u->granular_loaded_preset_slot_ > 0)
+            return kGrUser + u->granular_loaded_preset_slot_;
+        if(u->granular_loaded_lib_name_[0] == '\0')
+            return 0;
+        if(gr_bank_count_ == 0 && gr_user_count_ == 0)
+            GrRefresh();
+        for(int f = 0; f <= gr_bank_count_; f++)
+        {
+            char dir[16];
+            GrFolderDir(f, dir, sizeof(dir));
+            if(strcasecmp(dir, u->granular_loaded_lib_folder_) != 0)
+                continue;
+            const int n = GrNames(f);
+            for(int i = 0; i < n; i++)
+                if(strcasecmp(gr_names_[i], u->granular_loaded_lib_name_) == 0)
+                    return f * kGrPerFolder + i + 1;
+        }
+        return 0;
+    }
+    static int GrLoadedKey(Ui* u)
+    {
+        if(u->granular_loaded_preset_slot_ > 0)
+            return kGrUser + u->granular_loaded_preset_slot_;
+        uint32_t h = 2166136261u;
+        for(const char* c = u->granular_loaded_lib_folder_; *c; c++)
+            h = (h ^ (uint8_t)*c) * 16777619u;
+        for(const char* c = u->granular_loaded_lib_name_; *c; c++)
+            h = (h ^ (uint8_t)*c) * 16777619u;
+        if(u->granular_loaded_lib_name_[0])
+            return (int)(h & 0xFFFFF) | 1;
+        // Neither: a capture of its own, or Empty.
+        return u->granular_ && u->granular_->GetSourceLen() > 0 ? -4 : -3;
+    }
+    static void GrLoad(Ui* u, int slot)
+    {
+        if(slot >= kGrUser)
+            u->LoadGranularUserSlot(slot - kGrUser);
+        else if(slot >= 1)
+        {
+            const int f = (slot - 1) / kGrPerFolder, i = (slot - 1) % kGrPerFolder;
+            if(i >= GrNames(f))
+                return;
+            char dir[16];
+            GrFolderDir(f, dir, sizeof(dir));
+            u->LoadGranularLibrary(dir, gr_names_[i]);
+        }
+    }
+
+    // --- SMPVO's and SMPDR's banks ----------------------------------------
+    // The folders their Preset page lists: SMPVO's Sounds, Captured and
+    // Multi banks (kinds 0-2), SMPDR's Kits and Breaks (0-1). A sound is
+    // numbered by its place: folder * kSmpPerFolder + item + 1. The open
+    // folder's names are read from the card once and kept.
+    static constexpr int kSmpPerFolder = Ui::kMaxSampleSynthSoundsListed;
+    static constexpr int kSmpMaxBanks  = 200;
+    static inline Ui::SampleBankEntry smp_banks_[2][kSmpMaxBanks] = {};
+    static inline uint8_t             smp_kind_[2][kSmpMaxBanks]  = {};
+    static inline int                 smp_count_[2]               = {};
+    static inline char smp_names_[kSmpPerFolder][PerformanceStore::kMaxSampleSynthWavNameLen + 1] = {};
+    static inline int  smp_names_count_ = 0;
+    static inline int  smp_names_face_ = -1, smp_names_f_ = -1; // what smp_names_ holds
+    static int  SmpFace(int e) { return e == MidiSequencer::kSmpdr ? 1 : 0; }
+    static void SmpRefresh(Ui* u, int face)
+    {
+        int n = 0;
+        const int types = face ? Ui::kNumDrumBankTypes : Ui::kNumVoiceBankTypes;
+        for(int t = 0; t < types && n < kSmpMaxBanks; t++)
+        {
+            const int got = Ui::ListFaceSampleBanks(face == 1, smp_banks_[face] + n, kSmpMaxBanks - n, t);
+            for(int i = 0; i < got; i++)
+                smp_kind_[face][n + i] = (uint8_t)t;
+            n += got;
+        }
+        smp_count_[face] = n;
+        smp_names_face_  = -1;
+        (void)u;
+    }
+    // Folder f's names, from the card unless they're the ones already held.
+    static int SmpNames(int face, int f)
+    {
+        if(f < 0 || f >= smp_count_[face])
+            return 0;
+        if(smp_names_face_ != face || smp_names_f_ != f)
+        {
+            const Ui::SampleBankEntry& b = smp_banks_[face][f];
+            smp_names_count_ = PerformanceStore::ListSampleBankItems(b.type, b.number, smp_names_, kSmpPerFolder);
+            smp_names_face_  = face;
+            smp_names_f_     = f;
+        }
+        return smp_names_count_;
+    }
+    // The slot of item `name` in the bank folder `folder` ("SOUNDS2"), 0: none.
+    static int SmpFind(int face, const char* folder, const char* name)
+    {
+        if(smp_count_[face] == 0)
+            SmpRefresh(nullptr, face);
+        for(int f = 0; f < smp_count_[face]; f++)
+        {
+            char d[16];
+            Ui::SampleBankEntryFolder(smp_banks_[face][f], d, sizeof(d));
+            if(strcasecmp(d, folder) != 0)
+                continue;
+            const int n = SmpNames(face, f);
+            for(int i = 0; i < n; i++)
+                if(strcasecmp(smp_names_[i], name) == 0)
+                    return f * kSmpPerFolder + i + 1;
+            return 0;
+        }
+        return 0;
+    }
+    // What's loaded, as "FOLDER/name" (empty: nothing from the card).
+    static void SmpLoadedRef(Ui* u, int face, char* out, size_t size)
+    {
+        if(face)
+            snprintf(out, size, "%s", u->sample_synth_drum_kit_ref_);
+        else if(u->sample_synth_voice_source_ == Ui::SampleSynthVoiceSource::Imported
+                && u->sample_synth_voice_sound_name_[0] != '\0')
+            snprintf(out, size, "%s/%s", u->sample_synth_voice_sound_category_,
+                     u->sample_synth_voice_sound_name_);
+        else
+            snprintf(out, size, "%s",
+                     u->sample_synth_voice_source_ == Ui::SampleSynthVoiceSource::Captured ? "*" : "");
+    }
+    // A cheap stand-in for what's loaded, to notice a change (no card reads).
+    static int SmpLoadedKey(Ui* u, int face)
+    {
+        char ref[PerformanceStore::kMaxSampleSynthKitRefLen + PerformanceStore::kMaxSampleSynthWavNameLen + 2];
+        SmpLoadedRef(u, face, ref, sizeof(ref));
+        uint32_t h = 2166136261u;
+        for(const char* c = ref; *c; c++)
+            h = (h ^ (uint8_t)*c) * 16777619u;
+        return ref[0] ? (int)(h & 0x1FFFFF) | 1 : 0;
+    }
+    static int SmpLoadedSlot(Ui* u, int face)
+    {
+        char ref[PerformanceStore::kMaxSampleSynthKitRefLen + PerformanceStore::kMaxSampleSynthWavNameLen + 2];
+        SmpLoadedRef(u, face, ref, sizeof(ref));
+        char* slash = strchr(ref, '/');
+        if(!slash)
+            return 0;
+        *slash = '\0';
+        return SmpFind(face, ref, slash + 1);
+    }
+    // Loads as the Preset page does, into SMPVO or SMPDR whichever the
+    // Pod's pages are showing, then puts those back.
+    static void SmpLoad(Ui* u, int face, int slot)
+    {
+        const int f = (slot - 1) / kSmpPerFolder, i = (slot - 1) % kSmpPerFolder;
+        if(slot < 1 || i >= SmpNames(face, f))
+            return;
+        char folder[16];
+        Ui::SampleBankEntryFolder(smp_banks_[face][f], folder, sizeof(folder));
+        const Ui::SampleSynthMode was = u->sample_synth_mode_;
+        u->SelectSampleFace(face ? Ui::SampleSynthMode::Drum : Ui::SampleSynthMode::Voice);
+        if(face)
+        {
+            char ref[PerformanceStore::kMaxSampleSynthKitRefLen];
+            snprintf(ref, sizeof(ref), "%s/%s", folder, smp_names_[i]);
+            u->LoadSampleSynthKitByRef(ref);
+        }
+        else
+        {
+            u->sample_synth_capture_unsaved_ = false; // the capture is being replaced
+            u->LoadSampleSynthFileIntoEngine(folder, smp_names_[i]);
+        }
+        u->SelectSampleFace(was);
+    }
+
+    static EnsembleSynth* Ens(Ui* u, int e) { return u->ensemble_engines_[e == MidiSequencer::kOrgan ? 1 : 0]; }
+    // Runs f with Ensemble (0) or Organ (1) on the Pod's pages, then puts
+    // back whichever they were showing.
+    template <typename F>
+    static void WithEnsemble(Ui* u, int which, F f)
+    {
+        const int was = u->ensemble_active_;
+        u->SelectEnsembleEngine(which);
+        f();
+        u->SelectEnsembleEngine(was);
+    }
+    static void Refresh(Ui* u, int e)
+    {
+        if(Dexed(e))
+            return DexedRefresh(u);
+        if(Sampler(e))
+            return SmpRefresh(u, SmpFace(e));
+        if(Grains(e))
+            return GrRefresh();
+        if(Perf(e))
+            return PfRefresh();
+        const int l = UserList(e);
+        if(e == MidiSequencer::kSupersaw)
+            user_count_[l] = PerformanceStore::ListSupersawPresets(user_[l], kMaxUser);
+        else
+            WithEnsemble(u, l, [&] {
+                user_count_[l] = PerformanceStore::ListEnsemblePresets(user_[l], kMaxUser);
+            });
+    }
+    static int Folders(Ui* u, int e)
+    {
+        return Dexed(e)     ? DexedFolders(u)
+               : Sampler(e) ? smp_count_[SmpFace(e)]
+               : Grains(e)  ? GrFolders()
+               : Perf(e)    ? pf_group_count_
+                            : 2;
+    }
+    static int Factory(Ui* u, int e)
+    {
+        return e == MidiSequencer::kSupersaw ? SupersawSynth::GetNumFactoryPresets()
+                                             : Ens(u, e)->GetNumFactoryPresets();
+    }
+    static int FactoryBase(int e) { return e == MidiSequencer::kSupersaw ? Ui::kSswFactoryBase : Ui::kEnsembleFactorySlotBase; }
+    static int Folder(Ui* u, int e, int f, int* kind, const char** name)
+    {
+        if(Dexed(e))
+            return DexedFolder(u, f, kind, name);
+        if(Grains(e))
+            return GrFolder(f, kind, name);
+        if(Perf(e))
+            return PfFolder(f, kind, name);
+        if(Sampler(e))
+        {
+            static char label[20];
+            const int   face = SmpFace(e);
+            Ui::SampleBankEntry b = smp_banks_[face][f];
+            const int   items = b.items;
+            b.items           = -1; // "Sounds 2", without "(N free)"
+            Ui::SampleBankEntryLabel(b, label, sizeof(label));
+            *kind = smp_kind_[face][f];
+            *name = label;
+            return items < 0 ? 0 : items;
+        }
+        *kind = f == 0 ? 1 : 3;
+        *name = f == 0 ? "Factory" : "User";
+        return f == 0 ? Factory(u, e) : user_count_[UserList(e)];
+    }
+    static int SlotAt(Ui* u, int e, int f, int i)
+    {
+        if(Dexed(e))
+            return DexedSlotAt(u, f, i);
+        if(Grains(e))
+            return GrSlotAt(f, i);
+        if(Perf(e))
+            return i >= 0 && i < PfItems(f) ? pf_items_[i] : -1;
+        if(Sampler(e))
+            return i >= 0 && i < SmpNames(SmpFace(e), f) ? f * kSmpPerFolder + i + 1 : -1;
+        int         kind;
+        const char* name;
+        if(i < 0 || f < 0 || f > 1 || i >= Folder(u, e, f, &kind, &name))
+            return -1;
+        return f == 0 ? FactoryBase(e) + i : user_[UserList(e)][i];
+    }
+    static int FolderOf(Ui* u, int e, int slot)
+    {
+        if(Dexed(e))
+            return DexedFolderOf(u, slot);
+        if(Grains(e))
+            return slot < 1 ? -1 : slot >= kGrUser ? GrFolders() - 1 : (slot - 1) / kGrPerFolder;
+        if(Perf(e))
+            return PfFolderOf(slot);
+        if(Sampler(e))
+            return slot < 1 ? -1 : (slot - 1) / kSmpPerFolder;
+        return slot < 1 ? -1 : slot >= FactoryBase(e) ? 0 : 1;
+    }
+    static void Name(Ui* u, int e, int slot, char* out, size_t size)
+    {
+        if(Dexed(e))
+            snprintf(out, size, "%s", DexedName(u, slot));
+        else if(Grains(e))
+            GrName(u, slot, out, size);
+        else if(Perf(e))
+        {
+            if(slot >= 1)
+                Ui::SlotLabel(false, slot, false, out, size); // its folder goes alongside
+            else
+                snprintf(out, size, "New");
+        }
+        else if(Sampler(e) && slot >= 1)
+        {
+            const int f = (slot - 1) / kSmpPerFolder, i = (slot - 1) % kSmpPerFolder;
+            snprintf(out, size, "%s", i < SmpNames(SmpFace(e), f) ? smp_names_[i] : "?");
+            const size_t len = strlen(out);
+            if(len > 4 && strcasecmp(out + len - 4, ".wav") == 0)
+                out[len - 4] = '\0';
+        }
+        else if(Sampler(e))
+            u->LiveSnapEngineName(e == MidiSequencer::kSmpdr ? 6 : 3, out, size); // Empty / Capture
+        else if(slot < 1)
+            snprintf(out, size, "New");
+        else if(slot >= FactoryBase(e))
+            snprintf(out, size, "%s",
+                     e == MidiSequencer::kSupersaw
+                         ? SupersawSynth::GetFactoryPresetName(slot - Ui::kSswFactoryBase)
+                         : Ens(u, e)->GetFactoryPresetName(slot - Ui::kEnsembleFactorySlotBase));
+        else
+            snprintf(out, size, "%s%d",
+                     e == MidiSequencer::kSupersaw ? "SSAW" : e == MidiSequencer::kOrgan ? "ORGN" : "ENSM",
+                     slot);
+    }
+    static int Loaded(Ui* u, int e)
+    {
+        if(Dexed(e))
+            return DexedLoaded(u, e == MidiSequencer::kDexedB ? 1 : 0);
+        if(Grains(e))
+            return GrLoaded(u);
+        if(Perf(e))
+            return u->loaded_slot_ < 0 ? 0 : u->loaded_slot_;
+        if(Sampler(e))
+            return SmpLoadedSlot(u, SmpFace(e));
+        if(e == MidiSequencer::kSupersaw)
+            return u->ssw_loaded_slot_;
+        const int l = UserList(e);
+        return u->ensemble_active_ == l ? u->ensemble_loaded_preset_slot_ : u->ensemble_parked_slot_;
+    }
+    // What's loaded, cheaply (no card reads): notices a change.
+    static int LoadedKey(Ui* u, int e)
+    {
+        return Sampler(e) ? SmpLoadedKey(u, SmpFace(e)) : Grains(e) ? GrLoadedKey(u) : Loaded(u, e);
+    }
+    // Loads a sound as the engine's Preset page does.
+    static void Load(Ui* u, int e, int slot)
+    {
+        if(Dexed(e))
+            DexedLoad(u, e == MidiSequencer::kDexedB ? 1 : 0, slot);
+        else if(Grains(e))
+            GrLoad(u, slot);
+        else if(Perf(e))
+        {
+            if(PerformanceStore::ValidSlot(slot))
+                u->TriggerLoad(slot);
+        }
+        else if(Sampler(e))
+            SmpLoad(u, SmpFace(e), slot);
+        else if(e == MidiSequencer::kSupersaw)
+            u->LoadSupersawSlot(slot);
+        else
+            WithEnsemble(u, UserList(e), [&] { u->LoadEnsembleSlot(slot); });
+    }
 };
 
 namespace
@@ -1072,6 +1671,7 @@ using Seq = MidiSequencer;
 Seq* g_seq = nullptr;
 int (*g_loop_bars)() = nullptr;
 void (*g_preview)(int, int, int) = nullptr;
+void (*g_key)(int, int, int, int)  = nullptr;
 int      g_watch = -1;          // the track the editor shows
 uint32_t g_seen[Seq::kTracks];  // each track's version as last told
 uint32_t g_watch_pos = 0xFFFFFFFF;
@@ -1308,6 +1908,7 @@ void HandleTrack(uint8_t command, const uint8_t* m, size_t len)
             if(len >= 2 && m[1] < Seq::kPatterns)
                 g_seq->RequestPattern(t, m[1]);
             break;
+        case 0x24: g_seq->RequestTap(t); break; // play/pause, as B1 on the Pod
         case 0x1F:
             if(len >= 2 && g_preview)
                 g_preview(g_seq->GetEngine(t), m[1], 100);
@@ -1382,6 +1983,198 @@ void TrackNews()
     }
 }
 
+// Each engine's sounds (the editor's browser): the folders its Preset page
+// lists. e is the engine in the sequencer's numbering (0 Grains, 1 Dexed A, 2 Dexed B,
+// 3 Ensemble, 4 Organ, 5 SMPVO, 6 SMPDR, 7 Supersaw), or 8 for the
+// Performances (Global:Perf's folders, a save by its slot number).
+//   computer -> Pod
+//     40 e k k             e's folders from the k'th
+//     42 e f f k k         folder f's sounds from the k'th
+//     44 e s s s           load sound s
+//     46 e                 what e has loaded
+//   Pod -> computer
+//     41 e n n k k (kind c c name)...     n folders; each its kind (0 Roms,
+//                                         1 factory, 2 an import, 3 User;
+//                                         SMPVO 0 Sounds, 1 Captured,
+//                                         2 Multi; SMPDR 0 Kits, 1 Breaks;
+//                                         Grains 0 Starter, 1 Captured,
+//                                         2 User; Performances 0 Demos,
+//                                         1 Earlier, 2 a bank),
+//                                         count and name, 4 a message
+//     43 e f f n n k k (s s s name)...    folder f's n sounds, 5 a message
+//     47 e s s s f f name                 e's sound, its folder (16383:
+//                                         none) -- an answer to 44/46, and
+//                                         unasked when it changes on the Pod
+Ui* g_ui = nullptr;
+constexpr int kEngines = EditorUi::kPerf + 1; // and the Performances
+int g_sound_seen[kEngines] = {-2, -2, -2, -2, -2, -2, -2, -2, -2}; // what the editor was last told
+
+void SendLoaded(int e)
+{
+    const int slot = EditorUi::Loaded(g_ui, e);
+    const int f    = EditorUi::FolderOf(g_ui, e, slot);
+    char      name[24];
+    EditorUi::Name(g_ui, e, slot, name, sizeof(name));
+    g_sound_seen[e] = EditorUi::LoadedKey(g_ui, e);
+    Begin(0x47);
+    Byte((uint32_t)e);
+    Num21((uint32_t)(slot < 0 ? 0 : slot));
+    Num14((uint32_t)(f < 0 ? 16383 : f));
+    Text(name);
+    End();
+}
+
+void HandleSounds(uint8_t command, const uint8_t* m, size_t len)
+{
+    if(!g_ui || len < 1 || m[0] >= kEngines || !EditorUi::Browsable(g_ui, m[0]))
+        return;
+    const int e = m[0];
+    m++;
+    len--;
+    char name[24];
+    if(command == 0x40 && len >= 2)
+    {
+        const int k0 = (int)Read14(m);
+        if(k0 == 0)
+            EditorUi::Refresh(g_ui, e); // the card's saves and imports, fresh
+        const int n = EditorUi::Folders(g_ui, e);
+        Begin(0x41);
+        Byte((uint32_t)e);
+        Num14((uint32_t)n);
+        Num14((uint32_t)k0);
+        for(int k = k0; k < n && k < k0 + 4; k++)
+        {
+            int         kind;
+            const char* folder;
+            const int   count = EditorUi::Folder(g_ui, e, k, &kind, &folder);
+            Byte((uint32_t)kind);
+            Num14((uint32_t)count);
+            Text(folder);
+        }
+        End();
+    }
+    else if(command == 0x42 && len >= 4)
+    {
+        const int   f = (int)Read14(m), k0 = (int)Read14(m + 2);
+        int         kind;
+        const char* folder;
+        const int   n = f < EditorUi::Folders(g_ui, e) ? EditorUi::Folder(g_ui, e, f, &kind, &folder) : 0;
+        Begin(0x43);
+        Byte((uint32_t)e);
+        Num14((uint32_t)f);
+        Num14((uint32_t)n);
+        Num14((uint32_t)k0);
+        for(int k = k0; k < n && k < k0 + 5; k++)
+        {
+            const int slot = EditorUi::SlotAt(g_ui, e, f, k);
+            name[0]        = 0;
+            if(slot >= 0)
+                EditorUi::Name(g_ui, e, slot, name, sizeof(name));
+            Num21((uint32_t)(slot < 0 ? 0 : slot));
+            Text(name);
+        }
+        End();
+    }
+    else if(command == 0x44 && len >= 3)
+    {
+        const int slot = (int)(m[0] | m[1] << 7 | m[2] << 14);
+        if(slot >= 1)
+            EditorUi::Load(g_ui, e, slot);
+        SendLoaded(e);
+    }
+    else if(command == 0x46)
+        SendLoaded(e);
+}
+
+// The song and the scenes (Home's Song and Scenes pages).
+//   computer -> Pod
+//     26                the song's state
+//     28 k              its steps from the k'th
+//     2A step           play the song from step (7F: stop), as B1 on the
+//                       Song page
+//     2C i              launch scene i at the loop's next start (again
+//                       before then calls it off), as B1 on Scenes
+//   Pod -> computer
+//     27 mode step len playing+1 next+1 used used used looper ver ver
+//                       mode 0 stopped, 1 playing, 2 recording; step the
+//                       one playing; the scene playing and the one
+//                       launched (0: none); used which of the 16 scenes
+//                       have something (16 bits); looper 1 on; ver
+//                       changes with the steps -- an answer to 26, and
+//                       unasked when any of it changes
+//     29 len k (scene repeats)...   up to 40 steps from the k'th
+bool     g_song_asked = false;
+uint32_t g_song_seen  = 0;
+
+uint32_t SongSteps()
+{
+    const Song& song = EditorUi::SongOf(g_ui);
+    uint32_t    h    = song.len;
+    for(int i = 0; i < song.len; i++)
+        h = Mix(h, (uint32_t)song.steps[i].scene << 8 | song.steps[i].repeats);
+    return h & 0x3FFF;
+}
+
+uint32_t SongKey()
+{
+    uint32_t h = SongSteps();
+    h = Mix(h, (uint32_t)EditorUi::SongMode(g_ui));
+    h = Mix(h, (uint32_t)EditorUi::SongStepPlaying(g_ui));
+    h = Mix(h, (uint32_t)(EditorUi::ScenePlaying(g_ui) + 1));
+    h = Mix(h, (uint32_t)(EditorUi::SceneNext(g_ui) + 1));
+    h = Mix(h, EditorUi::LooperOn(g_ui) ? 1u : 0u);
+    for(int i = 0; i < kScenes; i++)
+        h = Mix(h, EditorUi::SceneUsed(g_ui, i) ? 1u : 0u);
+    return h;
+}
+
+void SendSong()
+{
+    uint32_t used = 0;
+    for(int i = 0; i < kScenes; i++)
+        if(EditorUi::SceneUsed(g_ui, i))
+            used |= 1u << i;
+    g_song_seen = SongKey();
+    Begin(0x27);
+    Byte((uint32_t)EditorUi::SongMode(g_ui));
+    Byte((uint32_t)EditorUi::SongStepPlaying(g_ui));
+    Byte((uint32_t)EditorUi::SongOf(g_ui).len);
+    Byte((uint32_t)(EditorUi::ScenePlaying(g_ui) + 1));
+    Byte((uint32_t)(EditorUi::SceneNext(g_ui) + 1));
+    Num21(used);
+    Byte(EditorUi::LooperOn(g_ui) ? 1 : 0);
+    Num14(SongSteps());
+    End();
+}
+
+void HandleSong(uint8_t command, const uint8_t* m, size_t len)
+{
+    if(!g_ui)
+        return;
+    if(command == 0x26)
+    {
+        g_song_asked = true;
+        SendSong();
+    }
+    else if(command == 0x28 && len >= 1)
+    {
+        const Song& song = EditorUi::SongOf(g_ui);
+        Begin(0x29);
+        Byte(song.len);
+        Byte(m[0]);
+        for(int i = m[0]; i < song.len && i < m[0] + 40; i++)
+        {
+            Byte(song.steps[i].scene);
+            Byte(song.steps[i].repeats);
+        }
+        End();
+    }
+    else if(command == 0x2A && len >= 1)
+        EditorUi::SongPlay(g_ui, m[0] == 0x7F ? -1 : m[0]);
+    else if(command == 0x2C && len >= 1)
+        EditorUi::LaunchScene(g_ui, m[0]);
+}
+
 void Handle(const uint8_t* m, size_t len)
 {
     if(len < 4 || memcmp(m, kId, 3) != 0)
@@ -1408,8 +2201,9 @@ void Handle(const uint8_t* m, size_t len)
         g_connected = true;
         for(int k = 0; k < kCount; k++)
             g_last[k] = Encoded(k);
-        g_watch    = -1;
-        g_pointers = false;
+        g_watch      = -1;
+        g_pointers   = false;
+        g_song_asked = false;
         if(g_seq)
             for(int t = 0; t < Seq::kTracks; t++)
                 g_seen[t] = Version(t, false);
@@ -1417,6 +2211,19 @@ void Handle(const uint8_t* m, size_t len)
         Byte(kVersion);
         Num14((uint32_t)kCount);
         End();
+        return;
+    }
+    if(command == 0x38) // restart as a USB drive for the card, as Global:USB does
+    {
+        const char* no = g_ui ? EditorUi::DiskRefusal(g_ui) : "Not ready";
+        Begin(0x39);
+        Text(no ? no : "");
+        End();
+        if(!no)
+        {
+            System::Delay(50); // the answer out first
+            UsbDevice::RestartIntoDisk();
+        }
         return;
     }
     if(command == 0x30)
@@ -1432,6 +2239,16 @@ void Handle(const uint8_t* m, size_t len)
     if(command == 0x34 && len >= 5)
     {
         g_pointers = m[4] != 0;
+        return;
+    }
+    if(command == 0x26 || command == 0x28 || command == 0x2A || command == 0x2C)
+    {
+        HandleSong(command, m + 4, len - 4);
+        return;
+    }
+    if(command >= 0x40 && command <= 0x46)
+    {
+        HandleSounds(command, m + 4, len - 4);
         return;
     }
     if(command >= 0x10)
@@ -1475,6 +2292,7 @@ void Init(const Engines& e, void (*send)(const uint8_t* bytes, size_t n))
         g_groups[k].engine = engines[k];
     g_ssw    = e.supersaw;
     g_grains = e.grains;
+    g_ui     = e.ui;
     g_send   = send;
 }
 
@@ -1485,8 +2303,17 @@ void InitTracks(MidiSequencer* seq, int (*loop_bars)(), void (*preview)(int engi
     g_preview   = preview;
 }
 
+void SetKeyboard(void (*key)(int kind, int target, int note, int velocity)) { g_key = key; }
+
 void Push(const uint8_t* data, size_t len)
 {
+    // A key: played now (Push() runs where the Pod's own MIDI is handled).
+    if(len >= 8 && data[3] == 0x22 && memcmp(data, kId, 3) == 0)
+    {
+        if(g_key)
+            g_key(data[4], data[5], data[6] & 0x7F, data[7] & 0x7F);
+        return;
+    }
     const uint32_t h = g_q_head;
     if(len > (size_t)kMsg || h - g_q_tail >= (uint32_t)kQueue)
         return; // not ours (too long), or full
@@ -1526,6 +2353,12 @@ void Update(uint32_t now_ms)
                 SendValue(i);
         TrackNews();
         WaveNews();
+        if(g_song_asked && g_ui && SongKey() != g_song_seen)
+            SendSong();
+        // A sound loaded on the Pod: the browser follows.
+        for(int e = 0; e < kEngines && g_ui; e++)
+            if(g_sound_seen[e] != -2 && EditorUi::LoadedKey(g_ui, e) != g_sound_seen[e])
+                SendLoaded(e);
     }
 }
 } // namespace Editor

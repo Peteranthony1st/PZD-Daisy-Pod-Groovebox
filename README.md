@@ -109,7 +109,7 @@ shows every setting and the MIDI tracks' grids on a big screen, live.
   low/high/band-pass filter per voice (12 or 24 dB) with its own
   envelope, an LFO (vibrato, filter, tremolo or a tempo-synced gate),
   Poly/Mono/Legato with portamento, velocity on level, brightness and
-  attack, and a stereo chorus. 42 factory sounds, from trance leads and
+  attack, and a stereo chorus. 43 factory sounds, from trance leads and
   plucks to future-bass chords and synthwave brass. *Polyphony: 10
   voices (1–16, MIDI page K2).*
 
@@ -358,7 +358,12 @@ online: it's one page, talking to the Groovebox over the cable.
   height). Over the grid: the eight tracks (as Home's boxes), the
   patterns A–H (switched as the Groovebox switches them), and the
   track's engine, length, quantise, swing and transpose. A playhead
-  follows the track as it plays.
+  follows the track as it plays. **Play / Pause** plays or pauses the
+  track (as B1 on its Home box), and the **Looper** switch sits beside
+  it (the MIDI tracks play while it's on). Under them, the **Song** strip
+  plays the song from the start or from any step (the step playing is
+  lit) and stops it, and the 16 **Scenes** launch at the loop's next
+  start, as Home's Song and Scenes pages do.
 - **An engine per tab** — Grains, Dexed A and B, Ensemble, Organ,
   Supersaw, SMPVO and SMPDR, every setting their pages have, each tab
   headed by the engine's on/off, MIDI channel and level. Envelopes,
@@ -368,7 +373,16 @@ online: it's one page, talking to the Groovebox over the cable.
   out. Grains shows its recording large, with Position, Spray, a grain's
   length and the Loop range over it (Position and the Loop drag right on
   the waveform), and every playing voice's pointer moving across it.
-- **Global** — the looper and every engine on/off, tempo, bars,
+- **Presets on every engine** — each tab opens with its sounds in the
+  folders its Preset page lists: Dexed's Roms, categories, imports and
+  User saves; the Supersaw's, Ensemble's and Organ's factory sounds and
+  User saves; SMPVO's Sounds, Captured and Multi banks; SMPDR's Kits and
+  Breaks; Grains' Starter, Captured and User presets. Click one and the
+  Groovebox loads it (samples take a moment, read from the card); the
+  sound loaded is lit, and follows when you load one on the Groovebox.
+- **Global** — the **Performances** (the demos, Earlier and each bank),
+  a click loading one as Global:Perf does; the looper and every engine
+  on/off, tempo, bars,
   metronome, clock, speed, Bypass, each engine's MIDI channel, the
   pedal, the Dexed split and the screen saver.
 - **Mixer** — all 14 channels as strips: a fader, pan, and the reverb
@@ -377,17 +391,32 @@ online: it's one page, talking to the Groovebox over the cable.
   the sidechain with each channel's amount.
 - **Arp** — every engine's arpeggiator and each track's (its current
   pattern's), side by side.
+- **Keyboard** — along the bottom: a piano or 24 drum pads (pad 1 at the
+  bottom left, as SMPDR's). It plays the engine of the tab you're on,
+  or the engines or a MIDI track you choose (several engines at once to
+  layer them; **Split** puts a second choice above a key), through their
+  arpeggiators, and an armed track records what you play. **Computer
+  keys** plays it from the keyboard (A–L the white keys, W E T Y U O P
+  the black, Z / X an octave down / up), and **Chord** plays a chord per
+  key: Major, Minor, 7, Maj7, m7, sus2, sus4, Power, or chords in a key
+  and scale.
 - **Scope** — click the box in the header: the Groovebox's sound as it
   arrives over USB audio (Chrome asks to use it once), drawn as the
   Pod's scopes draw it, with its level.
+- **Listen** — the Groovebox's sound through the computer's speakers or
+  headphones, from the same USB audio.
+- **USB drive** — restarts the Groovebox as a drive for its SD card, as
+  Global:USB does (it asks first: what isn't saved on the Groovebox
+  goes), and it comes back as the Groovebox when you eject the drive.
 
 Sliders work as a synth editor's: drag from where they are (they never
 jump), **Shift** for fine, and once clicked the scroll wheel and arrow
 keys move them a step; **double-click** a value to type one (a level as
-a percentage). The editor changes the Groovebox's settings directly, so
-saving is as always: a Performance on the Groovebox keeps them.
+a percentage). A card's title folds it away, and the editor remembers
+which are folded. The editor changes the Groovebox's settings directly,
+so saving is as always: a Performance on the Groovebox keeps them.
 
-Saving and loading, the card, export and USB disk stay on the Groovebox.
+Saving, the card and export stay on the Groovebox.
 If the Groovebox restarts (USB disk, new firmware) while Chrome is open,
 quit Chrome (Cmd+Q) and open the editor again.
 

@@ -148,6 +148,9 @@ void Ui::Init(daisy::DaisyPod*              pod,
     ensemble_               = ensemble;
     ensemble_engines_[0]    = ensemble;
     ensemble_engines_[1]    = organ;
+    // Each starts on its first factory sound, its New one (as Dexed starts
+    // on its first patch).
+    ensemble_loaded_preset_slot_ = ensemble_parked_slot_ = kEnsembleFactorySlotBase;
     ensemble_scope_buf_      = ensemble_scope_buf;
     ensemble_scope_capacity_ = ensemble_scope_capacity;
     sample_synth_                = sample_synth;
@@ -10093,7 +10096,7 @@ bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_
         ensemble_engines_[0]->AllNotesOff();
         ensemble_engines_[0]->ApplyPreset(snap.ensemble);
         ApplyPresetMidiChannel(snap.ensemble.midi_channel, &ensemble_midi_channel_);
-        ensemble_loaded_preset_slot_ = in.ensemble_slot;
+        ensemble_loaded_preset_slot_ = EnsembleSlotFromOld(in.ensemble_slot);
         MarkEnsembleClean();
     }
     ensemble_enabled_ = in.ensemble_on;
@@ -10106,7 +10109,7 @@ bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_
             SelectEnsembleEngine(1);
             ensemble_->ApplyPreset(snap.organ.preset);
             ApplyPresetMidiChannel(snap.organ.preset.midi_channel, &organ_midi_channel_);
-            ensemble_loaded_preset_slot_ = snap.organ.slot;
+            ensemble_loaded_preset_slot_ = EnsembleSlotFromOld(snap.organ.slot);
             MarkEnsembleClean();
             SelectEnsembleEngine(0);
         }
@@ -10124,6 +10127,8 @@ bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_
             supersaw_->ApplyPreset(snap.supersaw.preset);
             ApplyPresetMidiChannel(snap.supersaw.preset.midi_channel, &supersaw_midi_channel_);
             ssw_loaded_slot_ = snap.supersaw.slot;
+            if(ssw_loaded_slot_ >= kSswOldFactoryBase && ssw_loaded_slot_ < kSswFactoryBase)
+                ssw_loaded_slot_ += kSswFactoryBase - kSswOldFactoryBase + 1;
             MarkSupersawClean();
         }
     }
@@ -17413,8 +17418,13 @@ void Ui::LoadGranularLibraryItem()
         return;
     char folder[16], label[24];
     GranularLibFolder(granular_lib_folder_, folder, sizeof(folder), label, sizeof(label));
-    const char* name = granular_lib_names_[granular_lib_cursor_];
+    LoadGranularLibrary(folder, granular_lib_names_[granular_lib_cursor_]);
+}
 
+void Ui::LoadGranularLibrary(const char* folder, const char* name)
+{
+    if(!granular_)
+        return;
     GranularEngine::GranularPresetData preset;
     size_t audio_len = 0;
     g_audio_suspended = true; // see LoadGranularUserSlot()

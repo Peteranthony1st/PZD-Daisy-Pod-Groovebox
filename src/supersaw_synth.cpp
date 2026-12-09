@@ -1530,7 +1530,8 @@ P MakeFactory(int i)
     return p;
 }
 
-const char* const kFactoryNames[] = {"Trance Lead",   "Super Pad",      "Saw Pluck",  "Octave Lead",
+// The first is the "New" sound, then MakeFactory()'s.
+const char* const kFactoryNames[] = {"Init Saw",      "Trance Lead",   "Super Pad",      "Saw Pluck",  "Octave Lead",
                                      "Trance Gate",   "Anthem Stack",   "Soft Strings", "Chord Stab",
                                      "Saw Bass",      "Sub Saw",        "Hard Saw",   "Slow Sweep",
                                      "Big Room Stab", "Euphoric Pluck", "Saw Brass",  "Reese Saw",
@@ -1556,5 +1557,5 @@ const char* SupersawSynth::GetFactoryPresetName(int i)
 
 SupersawSynth::SupersawPresetData SupersawSynth::GetFactoryPreset(int i)
 {
-    return MakeFactory(i);
+    return i == 0 ? SupersawPresetData{} : MakeFactory(i - 1);
 }

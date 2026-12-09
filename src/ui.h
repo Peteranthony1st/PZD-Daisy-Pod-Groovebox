@@ -1740,6 +1740,8 @@ class Ui
     void LoadGranularUserSlot(int slot);
     // Loads the highlighted sound of the open Preset-page folder.
     void LoadGranularLibraryItem();
+    // Loads GRAINS/<folder>/<name> (the Preset page's pick, or the editor's).
+    void LoadGranularLibrary(const char* folder, const char* name);
     // Trim page hold-B2: saves the current (trimmed) capture plus its
     // settings into the next free GRAINS/CAPTUREDn/CAPnnn.DAT, where it
     // then shows up on the Preset page.
@@ -1836,11 +1838,20 @@ class Ui
     // saves = their own file number (ENSM9..), factory preset i =
     // kEnsembleFactorySlotBase + i -- a separate range, so the factory
     // bank can grow without colliding with anyone's user saves.
-    static constexpr int kEnsembleFactorySlotBase = 1000;
+    // 2000 since Init Ensemble / Init Organ became factory sound 1: a
+    // Performance saved before names 1000+i, now kEnsembleFactorySlotBase+i+1.
+    static constexpr int kEnsembleFactorySlotBase    = 2000;
+    static constexpr int kEnsembleOldFactorySlotBase = 1000;
+    static int EnsembleSlotFromOld(int s)
+    {
+        return s >= kEnsembleOldFactorySlotBase && s < kEnsembleFactorySlotBase
+                   ? s + kEnsembleFactorySlotBase - kEnsembleOldFactorySlotBase + 1
+                   : s;
+    }
     static bool EnsembleIsFactorySlot(int s) { return s >= kEnsembleFactorySlotBase; }
     static bool EnsembleIsUserSlot(int s)
     {
-        return s >= PerformanceStore::kEnsembleFirstUserSlot && s < kEnsembleFactorySlotBase;
+        return s >= PerformanceStore::kEnsembleFirstUserSlot && s < kEnsembleOldFactorySlotBase;
     }
     // User page list: index 0 is "New (blank)", 1.. are the user saves.
     int ensemble_user_cursor_ = 0;
@@ -2965,13 +2976,16 @@ class Ui
     int               ssw_preset_cursor_   = 0;
     int               ssw_user_cursor_     = 0;
     bool              ssw_slots_dirty_     = true;
-    static constexpr int kSswFactoryBase  = 1000;
+    // 2000 since Init Saw became factory sound 1: a Performance saved
+    // before names 1000+i, now kSswFactoryBase+i+1 (see kSswOldFactoryBase).
+    static constexpr int kSswFactoryBase  = 2000;
+    static constexpr int kSswOldFactoryBase = 1000;
     static constexpr int kMaxSswSlots     = PerformanceStore::kMaxSupersawPresets;
     int               ssw_user_slots_[kMaxSswSlots] = {};
     int               ssw_user_count_      = 0;
     char              ssw_status_[24]      = {};
     static bool       SswIsFactorySlot(int s) { return s >= kSswFactoryBase; }
-    static bool       SswIsUserSlot(int s) { return s >= 1 && s < kSswFactoryBase; }
+    static bool       SswIsUserSlot(int s) { return s >= 1 && s < kSswOldFactoryBase; }
     void              DrawSupersawScreen();
     void              SupersawRotatePage(int inc);
     KnobContext       SupersawKnobContext() const;

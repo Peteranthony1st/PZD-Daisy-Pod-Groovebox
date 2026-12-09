@@ -38,6 +38,11 @@
   <tr><td>Zoom</td><td><strong>&minus; / Fit / +</strong>, a pinch or Cmd+scroll for time, Option+scroll for the rows</td></tr>
 </table>
 <p>A pattern clicked while the track plays takes over at the end of the one playing, as on the Groovebox. A playhead follows the track while it plays.</p>
+<p>Beside the tracks, <strong>Play / Pause</strong> plays or pauses the track you're looking at, as B1 on its Home box does, and the <strong>Looper</strong> switch turns the looper on or off: the MIDI tracks play only while it's on.</p>
+
+<h2>The song and scenes</h2>
+<p>Under the track bar, the <strong>Song</strong> strip shows the song's steps in order, each with its scene and how many loops it plays (S1&times;2 is scene 1 for two loops). <strong>&#9654; Play</strong> plays it from the start, a click on a step plays it from there, and <strong>&#9632; Stop</strong> stops it. The step playing is lit and moves on as the song goes, whether you started it here or on the Groovebox.</p>
+<p>The <strong>Scenes</strong> row has the 16 scenes, bright where they hold something. A click launches one at the loop's next start (it blinks until then; a second click calls it off), as on Home's Scenes page. Recording and editing the song and the scenes are done on the Groovebox.</p>
 
 <h2>The engines</h2>
 <img class="figure" src="../../../../images/editor-dexed.jpg" alt="The editor's Dexed tab">
@@ -48,17 +53,45 @@
 </ul>
 <img class="figure" src="../../../../images/editor-operators.jpg" alt="Dexed's six operators side by side">
 
+<h2>Presets</h2>
+<p>Each engine's tab opens with its sounds, in the same folders its Preset page lists: the folders on the left, the open folder's sounds on the right. Click a sound and the Groovebox loads it, just as it would from its own Preset page. The sound loaded is lit, with its folder named above; load one on the Groovebox and the editor follows.</p>
+<table>
+  <tr><th>Engine</th><th>Folders</th></tr>
+  <tr><td>Dexed A and B</td><td>Roms, Dexed's categories, each import, User</td></tr>
+  <tr><td>Supersaw, Ensemble, Organ</td><td>Factory, User</td></tr>
+  <tr><td>SMPVO</td><td>Sounds, Captured and Multi banks</td></tr>
+  <tr><td>SMPDR</td><td>Kits and Breaks banks</td></tr>
+  <tr><td>Grains</td><td>Starter, each Captured bank, User</td></tr>
+</table>
+<p>A sample, kit or Grains preset takes a moment: the Groovebox reads it from the card, and the editor shows <em>Loading&hellip;</em> until it's in.</p>
+
 <h2>Global, Mixer, FX and Arp</h2>
 <img class="figure" src="../../../../images/editor-mixer.jpg" alt="The editor's mixer">
 <ul>
-  <li><strong>Global</strong>: the looper and every engine on or off as Home-style tiles, the tempo large, bars, metronome, clock, speed and Bypass, each engine's MIDI channel and the pedal, the Dexed split and the screen saver.</li>
+  <li><strong>Global</strong>: the <strong>Performances</strong> in their folders (the demos, Earlier and each bank), a click loading one as Global:Perf does &mdash; it replaces everything, so save first what you want to keep; the looper and every engine on or off as Home-style tiles, the tempo large, bars, metronome, clock, speed and Bypass, each engine's MIDI channel and the pedal, the Dexed split and the screen saver.</li>
   <li><strong>Mixer</strong>: all 14 channels as strips, each a fader with pan and the reverb and delay sends.</li>
   <li><strong>FX</strong>: the master filter, the reverb, the delay (with its repeats drawn), Bypass's sends, and the sidechain with each channel's amount.</li>
   <li><strong>Arp</strong>: every engine's arpeggiator side by side, and each MIDI track's: the arp of the pattern it's on.</li>
 </ul>
 
-<h2>The scope</h2>
+<h2>The keyboard</h2>
+<p>Along the bottom of the editor is a keyboard to play the Groovebox with: a piano, or with <strong>Pads</strong> the 24 drum pads (pad 1 at the bottom left, as SMPDR's). It plays as the Groovebox's own keys do, through the arpeggiators, and an armed track records it.</p>
+<ul>
+  <li><strong>Play</strong> picks what it plays: <strong>Page</strong>, the engine of the tab you're on, or one or more engines (to layer them), or a MIDI track. <strong>Split</strong> gives the keys above a point a second choice: Shift-click a key to set the point.</li>
+  <li><strong>Computer keys</strong> plays it from the computer's keyboard: A&ndash;L the white keys, W E T Y U O P the black, Z and X an octave down and up.</li>
+  <li><strong>Chord</strong> plays a chord on each key: Major, Minor, 7, Maj7, m7, sus2, sus4, Power, or <strong>In key</strong> (the chord each note has in a key and scale you pick).</li>
+  <li>The arrows at the ends move it an octave. Its title folds it away.</li>
+</ul>
+
+<h2>The scope and Listen</h2>
 <p>Click the box in the header and the editor shows the Groovebox's sound as it arrives over USB audio, held still and scaled as the Groovebox's own scopes are, with its level beside it. Chrome asks once to use the audio input. The computer draws it, so the Groovebox does no extra work.</p>
+<p><strong>Listen</strong> plays the same sound through the computer's speakers or headphones, for when the Groovebox's own outputs aren't what you're listening on. If Chrome asks which microphone, pick <em>PZD Groovebox</em>.</p>
+
+<h2>Folding the cards</h2>
+<p>A card's title folds it away, and the editor remembers which are folded, so the pages show what you use.</p>
+
+<h2>The USB drive</h2>
+<p><strong>USB drive</strong>, top right, restarts the Groovebox as a drive for its SD card, as Global:USB does (Chapter 14). It asks first, since whatever isn't saved on the Groovebox goes with the restart. Eject the drive on the computer and the Groovebox starts again as itself; then quit Chrome and open the editor again.</p>
 
 <h2>What stays on the Groovebox</h2>
-<p>Saving and loading, the card, export and USB disk are done on the Groovebox. The editor changes the Groovebox's settings directly, so a Performance saved on the Groovebox keeps everything set from the editor.</p>
+<p>Saving, the card and export are done on the Groovebox. The editor changes the Groovebox's settings directly, so a Performance saved on the Groovebox keeps everything set from the editor.</p>

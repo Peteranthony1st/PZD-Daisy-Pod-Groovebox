@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include "itcm.h"
 #include <cstring>
 
 // Live FX (Home's Live FX page): Pocket Operator-style performance effects
@@ -325,7 +326,8 @@ class LiveFx
 
     // The effect's output for frame t, from the dry sample (dl, dr).
     // t is the time, w the recording's newest frame (see Process()).
-    void Render(uint32_t t, uint32_t w, float dl, float dr, float& wl, float& wr)
+    // In ITCM: called every sample from the audio callback.
+    DSY_ITCM_TEXT void Render(uint32_t t, uint32_t w, float dl, float dr, float& wl, float& wr)
     {
         switch(effect_)
         {

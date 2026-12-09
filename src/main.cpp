@@ -815,6 +815,42 @@ static void KeyOff(int arp, int e, uint8_t note)
         SustainNoteOff(e, note);
 }
 
+// The computer editor's keyboard (editor.h, 22), in the control tick like
+// the keys above: an engine through its own arp, or a MIDI track as the
+// keyboard plays one selected on Home -- its engine through its arp, and
+// recorded when it's armed. A track's key remembers its engine, so the
+// key lets go of the engine it started even if the track's changed since.
+static int8_t g_ed_track_engine[MidiSequencer::kTracks][128];
+static void EditorKey(int kind, int target, int note, int velocity)
+{
+    if(note < 0 || note > 127)
+        return;
+    if(kind == 0 && target >= 0 && target < kSusEngines)
+    {
+        if(velocity > 0)
+            KeyOn(target, target, (uint8_t)note, (uint8_t)velocity);
+        else
+            KeyOff(target, target, (uint8_t)note);
+    }
+    else if(kind == 1 && target >= 0 && target < MidiSequencer::kTracks)
+    {
+        const int arp = Arpeggiator::TrackArp(target);
+        if(velocity > 0)
+        {
+            const int e                      = sequencer.GetEngine(target);
+            g_ed_track_engine[target][note] = (int8_t)e;
+            KeyOn(arp, e, (uint8_t)note, (uint8_t)velocity);
+            sequencer.OnLiveNote(target, (uint8_t)note, (uint8_t)velocity);
+        }
+        else if(g_ed_track_engine[target][note] >= 0)
+        {
+            KeyOff(arp, g_ed_track_engine[target][note], (uint8_t)note);
+            sequencer.OnLiveNote(target, (uint8_t)note, 0);
+            g_ed_track_engine[target][note] = -1;
+        }
+    }
+}
+
 // A key from the keyboard for engine e (its MIDI channel). With the Dexed
 // Split on, DXD-A takes the keys below the split note and DXD-B the rest --
 // before any arp, so an arp plays from its side's keys but can range across
@@ -1478,7 +1514,9 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     };
     // The channel's dry signal through duck_gain, and its sends with it
     // onto the shared busses.
-    auto DuckDone = [&](float* l, float* r, size_t n) {
+    // One copy in ITCM: left to the compiler it landed in QSPI (8 calls a
+    // block, a loop each); inlined, the 8 copies filled the ITCM.
+    auto DuckDone = [&](float* l, float* r, size_t n) __attribute__((noinline, section(".itcm_text"))) {
         for(size_t i = 0; i < n; i++)
         {
             const float g = duck_gain[i];
@@ -2639,6 +2677,8 @@ int main(void)
     Editor::InitTracks(
         &sequencer, [] { return tempo.GetBars(); },
         [](int engine, int note, int velocity) { ui.Preview(engine, note, velocity); });
+    memset(g_ed_track_engine, -1, sizeof(g_ed_track_engine));
+    Editor::SetKeyboard(&EditorKey);
     ui.SetSequencer(&sequencer);
     ui.SetArpeggiator(&g_arp);
     ui.SetDuckDetector(&g_duck_detector);
@@ -2702,6 +2742,18 @@ int main(void)
     // usb_device.h), which must answer within a 1 ms frame.
     HAL_NVIC_SetPriority(DMA1_Stream0_IRQn, 1, 0);
     HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 1, 0);
+    // Everything else libDaisy starts at the top (0) goes below it: the
+    // knobs' ADC DMA (thousands a second), the screen's I2C and its DMA,
+    // and serial MIDI's UART and DMA. They only move data and can wait out
+    // a block; above the audio they cut into it -- the time landing in
+    // whichever stage was running (the reverb's per-sample timing caught
+    // it most: its peak 4 -> 6 with the screen on DMA).
+    HAL_NVIC_SetPriority(DMA1_Stream2_IRQn, 2, 0); // ADC1: knobs
+    HAL_NVIC_SetPriority(DMA1_Stream6_IRQn, 2, 0); // I2C1 TX: the screen
+    HAL_NVIC_SetPriority(I2C1_EV_IRQn, 2, 0);
+    HAL_NVIC_SetPriority(DMA1_Stream5_IRQn, 2, 0); // UART RX: serial MIDI
+    HAL_NVIC_SetPriority(DMA2_Stream4_IRQn, 2, 0); // UART TX
+    HAL_NVIC_SetPriority(USART1_IRQn, 2, 0);
 
     // Drive control polling from TIM5 at 1kHz -- matches Encoder/Switch's
     // own internal 1kHz debounce rate cap, so nothing is gained by going

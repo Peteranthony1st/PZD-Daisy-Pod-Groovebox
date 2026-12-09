@@ -244,7 +244,7 @@ void EnsembleSynth::SetVoiceRegistration(Voice& v)
     v.osc.SetAmplitudes(amps);
 }
 
-void EnsembleSynth::SetVoiceFreq(Voice& v, float hz)
+DSY_ITCM_TEXT void EnsembleSynth::SetVoiceFreq(Voice& v, float hz)
 {
     v.osc.SetFreq(hz);
     if(!organ_)
@@ -530,16 +530,20 @@ EnsembleSynth::EnsemblePresetData EnsembleSynth::GetNewPreset() const
     return p;
 }
 
+// Factory sound 0 is the power-on sound (Init Ensemble / Init Organ), then the
+// tables': flat_index - 1 in them.
 int EnsembleSynth::GetNumFactoryPresets() const
 {
-    return organ_ ? kOrganNumFactoryPresets : kEnsembleNumFactoryPresets;
+    return 1 + (organ_ ? kOrganNumFactoryPresets : kEnsembleNumFactoryPresets);
 }
 
 const char* EnsembleSynth::GetFactoryPresetName(int flat_index) const
 {
     if(flat_index < 0 || flat_index >= GetNumFactoryPresets())
         return "?";
-    return organ_ ? kOrganFactoryPresets[flat_index].name : kEnsembleFactoryPresets[flat_index].name;
+    if(flat_index == 0)
+        return organ_ ? "Init Organ" : "Init Ensemble";
+    return organ_ ? kOrganFactoryPresets[flat_index - 1].name : kEnsembleFactoryPresets[flat_index - 1].name;
 }
 
 // Both banks share every field but the drawbars.
@@ -567,6 +571,16 @@ EnsembleSynth::EnsemblePresetData EnsembleSynth::GetFactoryPreset(int flat_index
     EnsemblePresetData p;
     if(flat_index < 0 || flat_index >= GetNumFactoryPresets())
         return p;
+    if(flat_index == 0)
+    {
+        // The power-on sound: New's, with the Ensemble's drawbars all at
+        // 60% as Init() leaves them (New's own registration is warmer).
+        p = GetNewPreset();
+        for(int i = 0; i < kNumDrawbars; i++)
+            p.drawbar_levels[i] = kOrganNewDrawbar;
+        return p;
+    }
+    flat_index--;
     if(organ_)
     {
         // Hammond order -> the preset's 8'..1' plus its 16'/5 1/3' pair.

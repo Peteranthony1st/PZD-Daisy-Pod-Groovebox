@@ -57,10 +57,27 @@ class MidiSequencer;
 //     1D t tick note tick2 note2 move, keeping velocity, length, roll
 //     1E t p            switch to pattern p (as the Pod does)
 //     1F t note         sound a note on the track's engine
+//     24 t              play/pause, as B1 on the track's Home box
 //     20 t which v      a track setting: which 0 engine (sequencer.h's
 //                       numbering), 1 length index (shorter if it would
 //                       run past 16 bars), 2 quantise index, 3 swing
 //                       0..100, 4 the current pattern's transpose + 24
+//
+// The card as a USB drive (Global:USB): the Pod restarts as one, and comes
+// back as the Groovebox when the computer ejects it.
+//   computer -> Pod
+//     38                restart as the drive
+//   Pod -> computer
+//     39 why            "" restarting; else why not (no card, an export)
+//
+// The editor's keyboard: notes played as the Pod's own keys play them,
+// through the engine's (or track's) arp, a track recording them when
+// it's armed. Handled as it arrives, in the control tick with the Pod's
+// MIDI, not queued for the main loop.
+//   computer -> Pod
+//     22 kind target note vel    kind 0: an engine (sequencer.h's
+//                                numbering), 1: a MIDI track 0..7;
+//                                vel 0 lets the key go
 //
 // Grains' sound, to draw: an overview of its recording (the loudest and
 // quietest point of each of 1000 slices of the left channel), and while
@@ -110,6 +127,8 @@ void Init(const Engines& engines, void (*send)(const uint8_t* bytes, size_t n));
 // sound a note for a moment (the grid's preview).
 void InitTracks(MidiSequencer* seq, int (*loop_bars)(),
                 void (*preview)(int engine, int note, int velocity));
+// Where the editor's keyboard plays (see 22 above); called from Push().
+void SetKeyboard(void (*key)(int kind, int target, int note, int velocity));
 // One SysEx message's body (no F0, no F7).
 void Push(const uint8_t* data, size_t len);
 void Update(uint32_t now_ms);

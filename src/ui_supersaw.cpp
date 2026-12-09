@@ -57,6 +57,12 @@ const char* const kVoiceModes[]  = {"Poly", "Mono", "Legato"};
 void Ui::SetSupersaw(SupersawSynth* s)
 {
     supersaw_ = s;
+    // Power-up sound: the first factory preset (as Dexed starts on its first).
+    if(supersaw_)
+    {
+        supersaw_->ApplyPreset(SupersawSynth::GetFactoryPreset(0));
+        ssw_loaded_slot_ = kSswFactoryBase;
+    }
     MarkSupersawClean();
 }
 
