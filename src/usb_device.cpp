@@ -147,6 +147,7 @@ constexpr uint8_t  kMidiPacket  = 64;
 constexpr uint32_t kRate        = 48000;
 constexpr uint16_t kAudioPacket = 49 * 2 * 3;
 constexpr uint16_t kCfgLen      = 249;
+
 constexpr uint16_t kCfgDiskLen  = 32;
 
 #define PZD_RATE (uint8_t)(kRate & 0xFF), (uint8_t)((kRate >> 8) & 0xFF), (uint8_t)(kRate >> 16)
@@ -771,10 +772,14 @@ uint8_t ClassDataIn(USBD_HandleTypeDef* pdev, uint8_t epnum)
         return USBD_OK;
     }
     if(epnum == (kMidiOut & 0x7F))
-    {
+        // The next goes at the next frame's start (ClassSof()): one MIDI
+        // packet a frame. Sent back to back (three in one frame, a burst
+        // of editor replies) they left macOS 26 no longer collecting the
+        // audio packets at all, until the stream was reopened -- caught
+        // with a log of every USB event, the stall starting the frame
+        // after; one a frame, 16 minutes of the same editor traffic
+        // without one. Still up to 64 KB/s of MIDI.
         g_tx_busy = false;
-        MidiKick(pdev);
-    }
     if(epnum == (kAudioOut & 0x7F))
     {
         // Sent: the next one, for the next frame. (Queued at the frame's

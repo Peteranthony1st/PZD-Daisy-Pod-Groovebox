@@ -6738,12 +6738,30 @@ The audio callback hands each block, as it goes to the codec, to a
 1024-frame ring (`AudioWrite()`, ITCM). Each packet is queued as the
 last one is collected, for the next frame (queued at a frame's start it
 goes a frame late, and every other frame), and the start of each frame
-starts the chain. Packets carry 48 frames, 47 or 49 at most once every
-50 to hold the ring's fill: the computer reads the rate from the sizes,
-and a run of 49s (a backlog worked off) made macOS re-time its stream a
-second later, a jump in what it recorded. The computer takes the first
-few packets late at the stream's start: before it has collected any,
-the ring is re-centred; after, a missed packet's frames go back in.
+starts the chain. Every packet carries exactly 48 frames, on the
+computer's clock: the Groovebox's own runs at about 48014 Hz (+298 ppm,
+libDaisy's PLL3, as Ninety-Days/DaisyPodUsbAudio measured too), so the
+reader resamples (4-point Hermite, a speed held near 1.0003 by the
+ring's fill) rather than sending 49 now and then -- packets of 49 about
+14 times a second left the computer re-estimating its rate. The
+computer takes the first few packets late at the stream's start: before
+it has collected any, the ring is re-centred; after, a missed packet's
+frames go back in. A backlog near the ring's size skips to fresh audio,
+and nothing collected for 20 frames (a stale packet in the FIFO) flushes
+and sends afresh -- without an abort.
+
+### MIDI alongside the audio
+
+The MIDI IN endpoint (Groovebox to computer) sends **one packet a frame**,
+from the start of frame. Sent back to back as fast as they completed,
+a burst of editor replies put three in one frame, and macOS 26 then
+stopped collecting the audio packets altogether -- the endpoint armed on
+the right frame, no IN token ever again, MIDI still working -- until the
+stream was closed and reopened (a browser's Listen falling into a 250 ms
+loop). Found with a temporary log of every USB event in a ring, frozen
+when collection stopped: the stall began the frame after the only
+multi-packet frame in it. Before: 7 stalls in 11 three-minute editor
+tours; after: none in 5.
 
 ### From the computer
 
