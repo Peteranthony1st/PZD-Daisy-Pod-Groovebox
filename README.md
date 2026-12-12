@@ -336,15 +336,24 @@ Latch is always off after a load.
   <img width="32%" alt="Editor: Global, its Performances and the keyboard" src="images/editor-global.jpg" />
 </p>
 
-**PZD-Groovebox-Editor.html** (a download on each release, and on the
-root of the SD card template) shows every setting of the Groovebox on a
-computer's screen, and its MIDI tracks as big grids to put notes in.
-Connect the Groovebox by USB (USB disk off), open the file in **Chrome**
-and allow MIDI access. It reads everything from the Groovebox in a few
-seconds, and from then on it's live both ways: move something in the
-editor and the Groovebox changes; turn a knob or record on the
-Groovebox and the editor follows. Nothing is installed and nothing goes
-online: it's one page, talking to the Groovebox over the cable.
+**The editor** shows every setting of the Groovebox on a computer's
+screen, and its MIDI tracks as big grids to put notes in. Open it in
+**Chrome**, either way:
+
+- **Online:** [peteranthony1st.github.io/PZD-Daisy-Pod-Groovebox/tools/editor/editor.html](https://peteranthony1st.github.io/PZD-Daisy-Pod-Groovebox/tools/editor/editor.html)
+  — always the latest release's editor; bookmark it.
+- **As a file:** `PZD-Groovebox-Editor.html`, a download on each release
+  and on the root of the SD card template. Keep it on the computer: from
+  the card, copy it across once (`Global:USB` → Start → Restart, copy the
+  file, eject) -- while its card is a USB drive the Pod isn't the
+  Groovebox, so the editor can't be used from there.
+
+Connect the Groovebox by USB (USB disk off) and allow MIDI access. It
+reads everything from the Groovebox in a few seconds, and from then on
+it's live both ways: move something in the editor and the Groovebox
+changes; turn a knob or record on the Groovebox and the editor follows.
+Nothing is installed: online or as a file, it's one page, talking only
+to the Groovebox over the cable.
 
 - **Grid** — each MIDI track's current pattern: a piano roll of every
   note, or on an SMPDR track its 24 pads. Click an empty step to add a
