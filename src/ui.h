@@ -2627,7 +2627,10 @@ class Ui
     // The browsed snapshot's settings (no audio), read once per slot.
     int  snap_browse_slot_ = -1;
     bool snap_browse_ok_   = false;
-    char snap_status_[32]  = {};
+    // Global:Snap's last save/load result, either side of the knob row's
+    // circle: what happened (empty: none) and which snapshot or why.
+    char snap_status_[32]   = {};
+    char snap_status_r_[24] = {};
 
     // --- SD MGMT (Global:SdMgmt page) ------------------------------------
     // Reuses file_slots_/granular_preset_user_slots_ (and their own dirty

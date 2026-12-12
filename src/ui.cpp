@@ -9735,9 +9735,11 @@ void Ui::RefreshSnapSlots()
     snap_slot_count_  = PerformanceStore::ListSynthSnapshots(snap_slots_, PerformanceStore::kMaxAllSlots);
     snap_group_count_ = PerformanceStore::ListSnapshotGroups(snap_groups_, snap_group_counts_, kMaxGroups);
     if(PerformanceStore::GetLastError()[0] != '\0')
-        snprintf(snap_status_, sizeof(snap_status_), "Read fail:%s",
-                  PerformanceStore::GetLastError());
-    else if(strncmp(snap_status_, "Read fail:", 10) == 0)
+    {
+        snprintf(snap_status_, sizeof(snap_status_), "Read fail");
+        snprintf(snap_status_r_, sizeof(snap_status_r_), "%s", PerformanceStore::GetLastError());
+    }
+    else if(strcmp(snap_status_, "Read fail") == 0)
         snap_status_[0] = '\0'; // read fine now (the card's back): drop the old failure
     if(snap_group_cursor_ >= snap_group_count_)
         snap_group_cursor_ = snap_group_count_ > 0 ? snap_group_count_ - 1 : 0;
@@ -9945,7 +9947,8 @@ void Ui::TriggerSaveSnapshot(bool force_new)
                                                      : PerformanceStore::NextFreeSynthSnapshotSlot();
     if(slot < 0)
     {
-        snprintf(snap_status_, sizeof(snap_status_), "Card full/missing");
+        snprintf(snap_status_, sizeof(snap_status_), "Card full");
+        snprintf(snap_status_r_, sizeof(snap_status_r_), "or missing");
         return;
     }
     static PerformanceStore::SynthSnapshot snap;
@@ -9966,13 +9969,13 @@ void Ui::TriggerSaveSnapshot(bool force_new)
     {
         snap_loaded_slot_ = slot;
         snap_slots_dirty_ = true; // a new slot now exists
-        char name[24];
-        SlotLabel(true, slot, true, name, sizeof(name));
-        snprintf(snap_status_, sizeof(snap_status_), "Saved %s", name);
+        snprintf(snap_status_, sizeof(snap_status_), "Saved");
+        SlotLabel(true, slot, true, snap_status_r_, sizeof(snap_status_r_));
     }
     else
     {
-        snprintf(snap_status_, sizeof(snap_status_), "Fail:%s", PerformanceStore::GetLastError());
+        snprintf(snap_status_, sizeof(snap_status_), "Save fail");
+        snprintf(snap_status_r_, sizeof(snap_status_r_), "%s", PerformanceStore::GetLastError());
     }
 }
 
@@ -9990,16 +9993,14 @@ void Ui::TriggerLoadSnapshot(int slot)
     g_audio_suspended = false;
     if(!ok)
     {
-        snprintf(snap_status_, sizeof(snap_status_), "Fail:%s", PerformanceStore::GetLastError());
+        snprintf(snap_status_, sizeof(snap_status_), "Load fail");
+        snprintf(snap_status_r_, sizeof(snap_status_r_), "%s", PerformanceStore::GetLastError());
         return;
     }
     bool kit_missing  = ApplySynthSnapshot(snap, audio_len);
     snap_loaded_slot_ = slot;
-    {
-        char name[24];
-        SlotLabel(true, slot, true, name, sizeof(name));
-        snprintf(snap_status_, sizeof(snap_status_), kit_missing ? "%s: kit missing" : "Loaded %s", name);
-    }
+    snprintf(snap_status_, sizeof(snap_status_), kit_missing ? "Kit missing" : "Loaded");
+    SlotLabel(true, slot, true, snap_status_r_, sizeof(snap_status_r_));
 }
 
 bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_len)
@@ -10241,23 +10242,32 @@ void Ui::DrawSnapScreen()
             shown = &g_snap_browse;
     }
 
-    // Snapshot number, or the last save/load result, on the footer's
-    // knob row by K2 -- the body is all engine rows now.
-    char top[40] = {};
+    // The footer's knob row (the body is all engine rows): browsing, the
+    // folder by K1 and the snapshot by K2 ("Bank 1" | "> SNAP5 5/12");
+    // else the last save/load result, what happened | which or why. Each
+    // side stays clear of the circle (about 14 characters).
+    char k1_text[24] = {}, k2_text[24] = {};
     if(snap_status_[0] != '\0')
-        snprintf(top, sizeof(top), "%s", snap_status_);
+    {
+        snprintf(k1_text, sizeof(k1_text), "%s", snap_status_);
+        snprintf(k2_text, sizeof(k2_text), "%s", snap_status_r_);
+    }
     else if(browsing && snap_item_count_ == 0)
-        snprintf(top, sizeof(top), "No snapshots yet");
+        snprintf(k1_text, sizeof(k1_text), "No snapshots");
     else if(browsing)
     {
-        // Its folder too (K1 picks it): "Bank1 SNAP5 (5/12)".
-        const int slot = snap_items_[snap_cursor_];
-        char      name[24];
-        SlotLabel(true, slot, true, name, sizeof(name));
-        if(snap_groups_[snap_group_cursor_] == PerformanceStore::kGroupEarlier)
-            snprintf(name, sizeof(name), "Earlier SNAP%d", slot);
-        snprintf(top, sizeof(top), "%s%s (%d/%d)%s", slot == snap_loaded_slot_ ? "> " : "", name,
-                  snap_cursor_ + 1, snap_item_count_, snap_browse_ok_ ? "" : " unreadable");
+        const int slot  = snap_items_[snap_cursor_];
+        const int group = snap_groups_[snap_group_cursor_];
+        if(!snap_browse_ok_)
+            snprintf(k1_text, sizeof(k1_text), "Unreadable");
+        else if(group == PerformanceStore::kGroupEarlier)
+            snprintf(k1_text, sizeof(k1_text), "Earlier");
+        else
+            snprintf(k1_text, sizeof(k1_text), "Bank %d", group);
+        char name[24];
+        SlotLabel(true, slot, false, name, sizeof(name));
+        snprintf(k2_text, sizeof(k2_text), "%s%s %d/%d", slot == snap_loaded_slot_ ? "> " : "", name,
+                  snap_cursor_ + 1, snap_item_count_);
     }
 
     const int scroll_key = shown ? snap_browse_slot_ : -1;
@@ -10353,7 +10363,7 @@ void Ui::DrawSnapScreen()
     }
 
     // Next to K2, which scrolls them -- in place of a "Scroll" label.
-    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", top);
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, k1_text, "", "", k2_text);
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, browsing ? "Back" : "Save", "",
                      "", browsing ? "Load" : "Open");
 }
