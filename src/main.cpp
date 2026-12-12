@@ -683,6 +683,15 @@ static void UsbOut(const uint8_t* bytes, size_t n)
     __set_PRIMASK(primask);
 }
 
+// MIDI bytes that can still be queued now: what's left of this tick's
+// buffer, and of the USB queue (a SysEx byte takes 4/3 of a byte there).
+static size_t UsbOutRoom()
+{
+    const size_t tick = sizeof(g_usb_out) - g_usb_out_len;
+    const size_t usb  = UsbDevice::MidiTxFree() / 4 * 3;
+    return tick < usb ? tick : usb;
+}
+
 static void UsbFlush()
 {
     static uint8_t send[sizeof(g_usb_out)];
@@ -2673,7 +2682,7 @@ int main(void)
     ui.SetSupersaw(&supersaw);
     // The computer editor (editor.h), over USB MIDI.
     Editor::Init({&granular, &dexed, &dexed_b, &ensemble, &organ, &supersaw, &sample_synth, &sample_drum, &ui},
-                 UsbOut);
+                 UsbOut, UsbOutRoom);
     Editor::InitTracks(
         &sequencer, [] { return tempo.GetBars(); },
         [](int engine, int note, int velocity) { ui.Preview(engine, note, velocity); });

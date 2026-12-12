@@ -1443,6 +1443,7 @@ const char* GroupOf(int i)
 
 SupersawSynth* g_ssw  = nullptr;
 void (*g_send)(const uint8_t*, size_t) = nullptr;
+size_t (*g_room)()                     = nullptr;
 bool     g_connected = false;    // an editor has said hello, and been heard lately
 uint32_t g_now = 0, g_heard = 0;  // ms: now, and when the editor last spoke
 constexpr uint32_t kGiveUpMs = 75000; // past Chrome's slowest background timers
@@ -2284,7 +2285,7 @@ void Handle(const uint8_t* m, size_t len)
 
 namespace Editor
 {
-void Init(const Engines& e, void (*send)(const uint8_t* bytes, size_t n))
+void Init(const Engines& e, void (*send)(const uint8_t* bytes, size_t n), size_t (*room)())
 {
     void* const engines[kNumGroups] = {e.grains, e.dexed_a, e.dexed_b, e.ensemble, e.organ, e.supersaw,
                                        e.smpvo,  e.smpdr,   e.ui,      e.ui,       e.ui,    e.ui};
@@ -2294,6 +2295,7 @@ void Init(const Engines& e, void (*send)(const uint8_t* bytes, size_t n))
     g_grains = e.grains;
     g_ui     = e.ui;
     g_send   = send;
+    g_room   = room;
 }
 
 void InitTracks(MidiSequencer* seq, int (*loop_bars)(), void (*preview)(int engine, int note, int velocity))
@@ -2345,18 +2347,25 @@ void Update(uint32_t now_ms)
         Handle(g_q[t % kQueue], g_q_len[t % kQueue]);
         g_q_tail = t + 1;
     }
-    // Changed on the Pod (or by anything else): tell the editor.
+    // Changed on the Pod (or by anything else): tell the editor, while
+    // there's room for a message and an answer after it (USB carries 48
+    // bytes a frame; a Performance load changes hundreds of settings). What
+    // waits goes out on a later pass: each is told by comparing with what
+    // was last sent.
+    const auto room = [] { return !g_room || g_room() >= 2 * sizeof(g_out); };
     if(g_connected)
     {
-        for(int i = 0; i < kCount; i++)
+        for(int i = 0; i < kCount && room(); i++)
             if(Encoded(i) != g_last[i])
                 SendValue(i);
-        TrackNews();
-        WaveNews();
-        if(g_song_asked && g_ui && SongKey() != g_song_seen)
+        if(room())
+            TrackNews();
+        if(room())
+            WaveNews();
+        if(room() && g_song_asked && g_ui && SongKey() != g_song_seen)
             SendSong();
         // A sound loaded on the Pod: the browser follows.
-        for(int e = 0; e < kEngines && g_ui; e++)
+        for(int e = 0; e < kEngines && g_ui && room(); e++)
             if(g_sound_seen[e] != -2 && EditorUi::LoadedKey(g_ui, e) != g_sound_seen[e])
                 SendLoaded(e);
     }

@@ -18,11 +18,13 @@
 </p>
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=ENl2P4_RopY">
-    <img width="62%" alt="Watch the PZD Groovebox v3.0.0 video on YouTube" src="images/youtube-v3.jpg" />
+  <a href="https://www.youtube.com/watch?v=TjXpkMvcKDQ">
+    <img width="62%" alt="Watch How To 9: the computer editor, on YouTube" src="images/youtube-editor.jpg" />
   </a>
   <br />
-  <b><a href="https://www.youtube.com/watch?v=ENl2P4_RopY">▶ Watch the v3.0.0 overview on YouTube</a></b>
+  <b><a href="https://www.youtube.com/watch?v=TjXpkMvcKDQ">▶ Watch How To 9: the computer editor, with sound</a></b>
+  <br />
+  <a href="https://www.youtube.com/@PZD-o6l/videos">All the How To videos on YouTube</a>
 </p>
 
 Video and looper generated WAV file below!
@@ -321,17 +323,17 @@ Latch is always off after a load.
 ## Computer editor
 
 <p align="center">
-  <img width="49%" alt="Editor: a MIDI track's piano roll" src="images/editor-grid.jpg" />
+  <img width="49%" alt="Editor: a MIDI track's piano roll, with the song and scenes above" src="images/editor-grid.jpg" />
   <img width="49%" alt="Editor: a drum track's grid" src="images/editor-drums.jpg" />
 </p>
 <p align="center">
-  <img width="49%" alt="Editor: Dexed, with its algorithm and envelopes" src="images/editor-dexed.jpg" />
+  <img width="49%" alt="Editor: Dexed, its patches and the keyboard" src="images/editor-dexed.jpg" />
   <img width="49%" alt="Editor: Dexed's six operators side by side" src="images/editor-operators.jpg" />
 </p>
 <p align="center">
-  <img width="32%" alt="Editor: the Supersaw" src="images/editor-supersaw.jpg" />
+  <img width="32%" alt="Editor: the Supersaw and its presets" src="images/editor-supersaw.jpg" />
   <img width="32%" alt="Editor: the mixer" src="images/editor-mixer.jpg" />
-  <img width="32%" alt="Editor: Global" src="images/editor-global.jpg" />
+  <img width="32%" alt="Editor: Global, its Performances and the keyboard" src="images/editor-global.jpg" />
 </p>
 
 **PZD-Groovebox-Editor.html** (a download on each release, and on the

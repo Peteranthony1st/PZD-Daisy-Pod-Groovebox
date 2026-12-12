@@ -465,15 +465,18 @@ function bulk(cmd, reply, count, got, what) {
 // One request, its answer: the Pod handles them in order, one at a time,
 // so requests wait their turn.
 let turn = Promise.resolve();
-function ask(body, cmd) {
-  const p = turn.then(() => ask1(body, cmd));
+// An answer is taken when its command matches and, given one, `is` agrees
+// that it's about the same thing (a track's): an answer arriving after its
+// own question gave up isn't taken for the next one's.
+function ask(body, cmd, is) {
+  const p = turn.then(() => ask1(body, cmd, is));
   turn = p.catch(() => {});
   return p;
 }
-function ask1(body, cmd) {
+function ask1(body, cmd, is) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { waiting = null; reject(new Error("no answer")); }, 1000);
-    waiting = { cmd, resolve: (m) => { clearTimeout(timer); resolve(m); } };
+    waiting = { cmd, is, resolve: (m) => { clearTimeout(timer); resolve(m); } };
     send(body);
   });
 }
@@ -492,7 +495,7 @@ function onMessage(e) {
   if (m[0] === 0x36) readWave();
   if (m[0] === 0x47) snLoaded(m);
   if (bulkTake) bulkTake(m);
-  if (waiting && waiting.cmd === m[0]) { const w = waiting; waiting = null; w.resolve(m); }
+  if (waiting && waiting.cmd === m[0] && (!waiting.is || waiting.is(m))) { const w = waiting; waiting = null; w.resolve(m); }
 }
 
 // --- Reading the Pod's settings ------------------------------------------------
@@ -1882,14 +1885,15 @@ function parseInfo(m) {
            pattern: m[12], next: m[13] - 1, has: r14(m, 14), swing: m[18], transpose: m[19] - 24 };
 }
 
-async function readInfo(t) { infos[t] = parseInfo(await ask([0x10, t], 0x11)); }
+async function readInfo(t) { infos[t] = parseInfo(await ask([0x10, t], 0x11, (m) => m[1] === t)); }
 
 async function readNotes(t) {
   for (let tries = 0; tries < 3; tries++) {
     const out = [];
     let total = 1, version = -1, changed = false;
     while (out.length < total) {
-      const m = await ask([0x12, t, ...n14(out.length)], 0x13);
+      const k = out.length;
+      const m = await ask([0x12, t, ...n14(k)], 0x13, (m) => m[1] === t && r14(m, 6) === k);
       const v = r14(m, 2);
       total = r14(m, 4);
       if (version >= 0 && v !== version) { changed = true; break; }

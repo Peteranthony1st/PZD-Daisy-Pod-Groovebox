@@ -1002,6 +1002,11 @@ bool Connected()
     return hUsbDeviceFS.dev_state == USBD_STATE_CONFIGURED;
 }
 
+size_t MidiTxFree()
+{
+    return (g_tx_tail + kTxRing - g_tx_head - 4) % kTxRing;
+}
+
 bool DiskBoot()
 {
     return g_disk_boot;

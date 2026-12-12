@@ -34,6 +34,9 @@ void Init();
 // A computer has the device configured (MIDI can go out).
 bool Connected();
 
+// Bytes free in the MIDI out queue (4-byte USB-MIDI packets).
+size_t MidiTxFree();
+
 // USB disk. The Pod is one device or the other for a whole start, never
 // both and never switching on the fly: normally the Groovebox (MIDI and
 // audio); asked for (Global:USB), it restarts as a USB drive for the card

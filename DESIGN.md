@@ -4662,6 +4662,25 @@ window by window against its source: all match.
 Cost: SRAM 95.4% → 96.9% (SdMgmt's own item list and two kit-folder
 name buffers), one 512-byte scratch sector in libDaisy.
 
+### A bad CRC now and then: the driver tries again
+
+Loading Performances from the editor, the card now and then seemed to
+vanish: every card list empty, a Performance's samples missing (SMPVO
+"Empty"), until Retry or a power cycle. A temporary counter in
+`sd_diskio.c`, read over SysEx, caught every failure: 8 in 12,600 reads
+across 21 loads, each one `HAL_SD_ERROR_DATA_CRC_FAIL` on a 32-sector
+read while samples loaded, the HAL back to READY straight after. At the
+FAST clock (50 MHz) a block now and then arrives with a bad CRC. The
+driver gave up after one try, so FatFs saw `FR_DISK_ERR`: in a sample's
+data it was a sample not loaded; in the FAT or a directory, `SetError()`
+took the card for pulled out. The 50 ms pauses and re-mount of
+`SampleLoadRetryPause()` (above) were this, seen from further up.
+
+Fix (libDaisy fork): `SD_read()`/`SD_write()` try each transfer up to
+three times, first waiting (at most 500 ms) for the card to be back in
+its transfer state. 70 loads afterwards: 14 CRC errors, all 14 read
+cleanly the second time, the card never lost.
+
 ### Import folders decide Kit or Break
 
 The length rule above kept guessing wrong. `patch (3)` — an 8.9 s break
@@ -6762,6 +6781,16 @@ loop). Found with a temporary log of every USB event in a ring, frozen
 when collection stopped: the stall began the frame after the only
 multi-packet frame in it. Before: 7 stalls in 11 three-minute editor
 tours; after: none in 5.
+
+That makes MIDI out 48 bytes a frame, and a Performance load changes
+hundreds of the editor's settings at once: the news overflowed the
+tick's 512-byte buffer and the 1 KB packet ring, and the editor kept
+showing values from before the load (46 of 477 after the Grains demo;
+the Supersaw demo's engine Off). `Editor::Update()` now sends news only
+while `room()` (what's left of both, in MIDI bytes) has space for two
+messages, so an answer to the editor always fits behind it; the rest
+waits for a later pass, found again by comparing with what was last
+sent. 10 loads after: every shown value matched a fresh read.
 
 ### From the computer
 

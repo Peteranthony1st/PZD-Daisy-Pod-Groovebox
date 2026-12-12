@@ -122,7 +122,10 @@ struct Engines
     SampleSynth *   smpvo, *smpdr;
     Ui*             ui; // Global, the Mixer, FX and the Arp
 };
-void Init(const Engines& engines, void (*send)(const uint8_t* bytes, size_t n));
+// send: one SysEx message out. room: the bytes that can still go out
+// now; the Pod's news waits for room (a Performance load changes hundreds
+// of settings at once), so answers to the editor's questions always fit.
+void Init(const Engines& engines, void (*send)(const uint8_t* bytes, size_t n), size_t (*room)());
 // The MIDI tracks: the sequencer, the loop's length in bars, and how to
 // sound a note for a moment (the grid's preview).
 void InitTracks(MidiSequencer* seq, int (*loop_bars)(),
