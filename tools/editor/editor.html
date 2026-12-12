@@ -468,18 +468,25 @@ function bulk(cmd, reply, count, got, what) {
 // so requests wait their turn.
 let turn = Promise.resolve();
 // An answer is taken when its command matches and, given one, `is` agrees
-// that it's about the same thing (a track's): an answer arriving after its
-// own question gave up isn't taken for the next one's.
-function ask(body, cmd, is) {
-  const p = turn.then(() => ask1(body, cmd, is));
+// that it's about the same thing (a track's, a list's part): an answer
+// arriving after its own question gave up isn't taken for the next one's.
+// Unanswered, a question is asked again, up to `tries` times in all: now
+// and then macOS loses a MIDI message from the Groovebox after USB has
+// delivered it (about one in 2000; every one sent and acknowledged).
+function ask(body, cmd, is, tries = 3) {
+  const p = turn.then(() => ask1(body, cmd, is, tries));
   turn = p.catch(() => {});
   return p;
 }
-function ask1(body, cmd, is) {
+function ask1(body, cmd, is, tries) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => { waiting = null; reject(new Error("no answer")); }, 1000);
+    let timer;
+    const go = () => {
+      send(body);
+      timer = setTimeout(() => { if (--tries > 0) go(); else { waiting = null; reject(new Error("no answer")); } }, 1000);
+    };
     waiting = { cmd, is, resolve: (m) => { clearTimeout(timer); resolve(m); } };
-    send(body);
+    go();
   });
 }
 
@@ -735,7 +742,8 @@ async function readSteps() {
   const steps = [];
   try {
     while (true) {
-      const m = await ask([0x28, steps.length], 0x29);
+      const k = steps.length;
+      const m = await ask([0x28, k], 0x29, (m) => m[2] === k);
       for (let i = 3; i + 1 < m.length && steps.length < m[1]; i += 2) steps.push({ scene: m[i], repeats: m[i + 1] });
       if (steps.length >= m[1] || m.length <= 3) break;
     }
@@ -1072,7 +1080,8 @@ const snText = (m, i) => { let s = ""; while (i < m.length && m[i] !== 0) s += S
 async function snReadFolders(e) {
   const list = [];
   for (let n = 1; list.length < n; ) {
-    const m = await ask([0x40, e, ...n14(list.length)], 0x41);
+    const k = list.length;
+    const m = await ask([0x40, e, ...n14(k)], 0x41, (m) => m[1] === e && r14(m, 4) === k);
     n = r14(m, 2);
     const before = list.length;
     for (let i = 6; i < m.length && list.length < n; ) {
@@ -1090,7 +1099,8 @@ async function snReadNames(e, f) {
   if (names.has(f)) return names.get(f);
   const list = [];
   for (let n = 1; list.length < n; ) {
-    const m = await ask([0x42, e, ...n14(f), ...n14(list.length)], 0x43);
+    const k = list.length;
+    const m = await ask([0x42, e, ...n14(f), ...n14(k)], 0x43, (m) => m[1] === e && r14(m, 2) === f && r14(m, 6) === k);
     n = r14(m, 4);
     const before = list.length;
     for (let i = 8; i < m.length && list.length < n; ) {
@@ -1117,7 +1127,7 @@ async function snShow(id) {
     if (!listOf(card.e).folders) await snReadFolders(card.e);
     // The answer goes through snLoaded(); news about another engine can
     // arrive first, so ask until this one's is in.
-    for (let t = 0; t < 3 && !sn.loaded.has(card.e); t++) await ask([0x46, card.e], 0x47);
+    for (let t = 0; t < 3 && !sn.loaded.has(card.e); t++) await ask([0x46, card.e], 0x47, (m) => m[1] === card.e);
     if (card.f < 0) card.f = Math.max(0, sn.loaded.get(card.e).f);
     snDraw(card);
   } catch (err) {
@@ -1288,7 +1298,7 @@ async function readWave() {
     const ver = r14(st, 2), cols = r14(st, 4), len = r21(st, 6);
     const data = new Uint8Array(cols * 2);
     for (let k = 0; k < cols; k += 50) {
-      const m = await ask([0x32, ...n14(k)], 0x33);
+      const m = await ask([0x32, ...n14(k)], 0x33, (m) => r14(m, 3) === k);
       if (r14(m, 1) !== ver) { wave.reading = false; return readWave(); }
       for (let j = 0; j + 5 < m.length && k + (j >> 1) < cols; j++) data[k * 2 + j] = m[5 + j];
     }
@@ -2757,7 +2767,7 @@ $("reload").addEventListener("click", readAll);
 $("disk").addEventListener("click", async () => {
   if (!confirm("Restart the Groovebox as a USB drive for its SD card?\n\nAnything not saved on the Groovebox is lost, as when Global:USB does it. It comes back as the Groovebox when you eject the drive; then quit Chrome (Cmd+Q) and open the editor again.")) return;
   try {
-    const m = await ask([0x38], 0x39);
+    const m = await ask([0x38], 0x39, null, 1); // once: it restarts the Pod
     const why = texts(m, 1)[0] || "";
     if (why) { status("No USB drive: " + why, "bad"); return; }
     listenOff();
