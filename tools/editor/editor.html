@@ -160,9 +160,11 @@
   .pfolders button span { color: var(--dim); }
   .pfolders button.on { border-color: var(--text); }
   .pfolders button.has { color: var(--accent); }
-  .pnames { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); align-content: start; gap: 4px; }
+  .pnames { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); align-content: start; gap: 4px; }
   .pnames button { margin: 0; justify-content: flex-start; font-family: ui-monospace, Menlo, monospace; white-space: pre; }
   .pnames button span { color: #6a6a70; min-width: 2.2em; }
+  .pnames button { min-width: 0; overflow: hidden; }
+  .pnames button b { overflow: hidden; text-overflow: ellipsis; }
   .pnames button:hover { border-color: #8a8a90; }
   .pnames button.on { background: var(--accent); color: #fff; }
   .pnames button.on span { color: #ffd0d0; }
@@ -1162,7 +1164,7 @@ async function snDraw(card) {
       b.innerHTML = `<span>${k + 1}</span><b></b>`;
       b.lastChild.textContent = p.name || "—";
       b.dataset.slot = p.slot;
-      b.title = card.e === PERF ? "Load this Performance (replaces everything on the Groovebox)" : "Load into " + ENG[card.e];
+      b.title = (p.name || "—") + " — " + (card.e === PERF ? "load this Performance (replaces everything on the Groovebox)" : "load into " + ENG[card.e]);
       b.addEventListener("click", () => {
         // Audio loads from the Pod's card: show it's on its way.
         if (fromCard(card.e)) {
