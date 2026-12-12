@@ -146,11 +146,14 @@ static void Init()
     ui.ApplyStartupDefaults();
 }
 
-// One main-loop pass, 10 ms of time.
+// One main-loop pass, 10 ms of time. after_step: a test's look at each.
+static void (*after_step)(const UiControlEvents&) = nullptr;
 static void Step(UiControlEvents ev = UiControlEvents())
 {
     System::now_ms += 10;
     ui.Update(ev);
+    if(after_step)
+        after_step(ev);
     g_live_fx.BeginBlock(480, kSr, 120.f, false, 0.f);
 }
 

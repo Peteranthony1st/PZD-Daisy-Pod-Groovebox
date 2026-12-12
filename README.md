@@ -408,7 +408,8 @@ to the Groovebox over the cable.
   layer them; **Split** puts a second choice above a key), through their
   arpeggiators, and an armed track records what you play. **Computer
   keys** plays it from the keyboard (A–L the white keys, W E T Y U O P
-  the black, Z / X an octave down / up), and **Chord** plays a chord per
+  the black, Z / X an octave down / up; with the pads, Z–, A–K and Q–I
+  are their bottom, middle and top rows), and **Chord** plays a chord per
   key: Major, Minor, 7, Maj7, m7, sus2, sus4, Power, or chords in a key
   and scale.
 - **Scope** — click the box in the header: the Groovebox's sound as it
@@ -642,18 +643,22 @@ Performance is loaded.
 
 **Snapshots** (`Global:Snap`) save every synth engine at once: each
 engine's sound and settings, Mix, MIDI channel and mod wheel target,
-which engines are on, and both Sampler engines (SMPVO and SMPDR). For
+which engines are on, both Sampler engines (SMPVO and SMPDR), and the
+global reverb and delay (every `Global:Reverb` and `Global:Delay`
+setting). For
 Dexed that's both DXD-A and DXD-B, plus how the pair is set up: their
 Level and Pan on the Mix page, the MIDI Lock, and the Split page.
 Snapshots saved before DXD-B existed load as the single Dexed they were
 (B off, Layer), ones from before the Organ or the Supersaw load with
-that engine off, and ones
+that engine off, ones
 from before the Sampler split bring back only the Sampler face they
-saved. Grains' audio goes into the snapshot itself; the
+saved, and ones from before the reverb and delay were saved leave them
+as they are. Grains' audio goes into the snapshot itself; the
 Sampler's Sound and Kit are referenced by name, as in their User presets.
 Saving works like a User page: B1, then K1 picks Overwrite (the snapshot
 last loaded or saved) or Save New, and holding B2 confirms. B2 opens the
-list, K2 scrolls and B2 loads; the snapshot number shows next to K2. A
+list, K1 picks the folder and K2 the snapshot (shown either side of the
+knob row's circle), and B2 loads. A
 list shows the engines in two columns — Grains, DXD-A, DXD-B and Ensemble,
 then Organ, Supersaw, SMPVO and SMPDR — each with its on/off box (filled = on) and
 its sound's name; a long name scrolls sideways after a second. It
@@ -952,7 +957,7 @@ already work while it's up.
   screen. Each of these pages shows its own graphic and
   `PUSH ENC TO OPEN`. Inside an instrument or the Mixer it goes back to
   its Global page; on a layer's pages or any other Global page it goes
-  back to Home. (Dexed's Advanced page is the exception: click enters the
+  back to Home. (Dexed's Voice page is the exception: click enters the
   operator editor, and click again comes back out.)
 - **Long-press** the encoder: from Home, opens Global settings; from
   anywhere else, goes back to Home.
@@ -1114,8 +1119,8 @@ A click goes back to the page it was opened from.
 
 | Page | Knob 1 | Knob 2 | Button 1 | Button 2 |
 |---|---|---|---|---|
-| Algo | — (diagram only; set ALGORITHM in Advanced) | — | — | — |
-| Feedback | Feedback amount (0-7) | — | — | — |
+| Algo | — (diagram only; set ALGORITHM in Voice) | — | — | — |
+| FdBack | Feedback amount (0-7) | — | — | — |
 | Vibrato | LFO speed | LFO pitch-mod depth | — | — |
 | Brightness | Modulator level scale (center = as saved) | — | — | — |
 | EnvSpeed | Envelope rate scale (center = as saved) | — | — | — |
@@ -1125,7 +1130,7 @@ A click goes back to the page it was opened from.
 | DX-FOLD | Fold Amount (0% = bypass) | Output trim | — | — |
 | MIDI | MIDI channel (Omni, 1-16) | Voices (1-16, default 12; at most 24 between DXD-A and DXD-B) | Lock On/Off (On: DXD-B uses DXD-A's channel) | — |
 | Split | Split point (C#1–F5) | Octave shift of A or B (-2 to +2) | Layer / Split | Knob 2 → A or B |
-| Advanced | — | — | — | — (push encoder to enter the operator editor) |
+| Voice | — | — | — | — (push encoder to enter the operator editor) |
 | Import | — | Scroll `.syx` files in `DEXED IMPORT/` | — | Hold 800ms = Import (becomes a folder under Preset → Imports) |
 | Preset | Scroll Roms/Dexed/Imports, then folders | Scroll presets in a folder | Back | Open / Load (tap, stays in folder) |
 | User | Saving: Overwrite/Save New | Scroll New + your saves | Save / Back | Load (tap) / Hold 800ms = confirm Save |
@@ -1135,11 +1140,11 @@ is loaded, drawn like the DX7's own (OP1 on the left, every carrier on
 one row above the OUT line, filled boxes = carriers, outlined =
 modulators, "FB" tags the feedback operator). New on the User page loads
 INIT VOICE like a DX7, keeping your Mix and MIDI settings. Clicking the
-encoder on any Dexed page other than Advanced goes back to the
+encoder on any Dexed page other than Voice goes back to the
 `Global:DXD-A` or `Global:DXD-B` page you came in from.
 
 **DXD-A and DXD-B** are two identical engines feeding one shared Dexed
-bus. Each has its own patch, Advanced editing, User preset loaded and
+bus. Each has its own patch, Voice editing, User preset loaded and
 Voices. The bus is shared: the Filter, DX-FX and DX-FOLD pages, and the
 Bus bar's Level, Pan and Gain, are the same settings whichever engine
 you entered from.
@@ -1169,7 +1174,7 @@ you entered from.
   everything as before.
 
 **Dexed advanced editor (`Screen::DexedOperator`, entered from the
-Advanced page above, rotate to cycle pages)**
+Voice page above, rotate to cycle pages)**
 
 The full DX7 voice, using the DX7's own parameter names. The first ten
 pages edit one operator: Button 1 picks OP1-OP6, and the title shows
@@ -1219,7 +1224,7 @@ operator pages.
 - The Dexed Vibrato page is a shortcut to the same LFO SPEED, LFO PM
   DEPTH and P MOD SENS as the voice pages.
 
-A short encoder click here returns to Screen::Dexed's own Advanced page;
+A short encoder click here returns to Screen::Dexed's own Voice page;
 long-press goes all the way to Home.
 
 **Ensemble (`Screen::Ensemble`, rotate to cycle pages)**

@@ -4543,7 +4543,7 @@ constexpr uint32_t kSynthSnapshotFileVersion = 1;
 // one from newer firmware is cut to what this build knows -- the same
 // rule each engine's own preset file already follows, without a
 // snapshot version bump every time an engine gains a field.
-constexpr uint32_t kSynthSnapshotNumSections = 11;
+constexpr uint32_t kSynthSnapshotNumSections = 12;
 
 void SynthSnapshotSections(SynthSnapshot* s, void** ptrs, uint32_t* sizes)
 {
@@ -4558,6 +4558,7 @@ void SynthSnapshotSections(SynthSnapshot* s, void** ptrs, uint32_t* sizes)
     ptrs[8] = &s->organ;         sizes[8] = sizeof(s->organ);
     ptrs[9] = &s->sampler_pair;  sizes[9] = sizeof(s->sampler_pair);
     ptrs[10] = &s->supersaw;     sizes[10] = sizeof(s->supersaw);
+    ptrs[11] = &s->global_fx;    sizes[11] = sizeof(s->global_fx);
 }
 } // namespace
 

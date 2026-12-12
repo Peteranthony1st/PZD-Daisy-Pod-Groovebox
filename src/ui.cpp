@@ -331,8 +331,13 @@ void Ui::Update(const UiControlEvents& events)
         }
     }
 
-    // Triple-click panic. A click that ends a long press isn't a click.
+    // Triple-click panic. A click that ends a long press isn't a click,
+    // and three clicks means three in a row: a turn or a button between
+    // them starts the count again (else the screen put back after the
+    // panic could be one left since, a track's pages with no track).
     UiControlEvents ev = events;
+    if(ev.encoder_delta != 0 || ev.btn1_released || ev.btn2_released)
+        panic_clicks_ = 0;
     if(ev.encoder_click_fell && !encoder_long_fired_)
     {
         uint32_t now = System::GetNow();
@@ -360,6 +365,10 @@ void Ui::Update(const UiControlEvents& events)
         return; // asleep or just woken: the controls do nothing, no redraw while off
     }
     HandleEncoder(ev);
+    // A track's pages only with a track chosen on Home: their buttons and
+    // knobs hand HomeSeqTrack() to the sequencer as an index.
+    if(screen_ == Screen::SeqTrack && HomeSeqTrack() < 0)
+        screen_ = Screen::Home;
     HandleButton1(events);
     HandleButton2(events);
     ApplyKnobs();
@@ -5745,6 +5754,15 @@ void Ui::WriteUpper(const char* text)
     for(size_t i = 0; i < n; i++)
         buf[i] = (char)toupper((unsigned char)text[i]);
     buf[n] = '\0';
+    // Too long for 6x8 from here (a long name after "Now:"): Tom Thumb in
+    // the same place, which fits about 32 characters, rather than the
+    // display dropping the end.
+    const int x = (int)disp_->CurrentX(), y = (int)disp_->CurrentY();
+    if(x + (int)n * 6 > disp_->Width())
+    {
+        TomThumbDrawText(disp_, x, y + 6, buf, true);
+        return;
+    }
     disp_->WriteString(buf, Font_6x8, true);
 }
 
@@ -9827,6 +9845,16 @@ void Ui::CaptureSynthSnapshot(PerformanceStore::SynthSnapshot* out)
     SelectEnsembleEngine(0); // the same, for Ensemble and the Organ
     PerformanceStore::SynthSnapshot& snap = *out;
     snap                                  = PerformanceStore::SynthSnapshot{};
+    PerformanceStore::SynthSnapshot::GlobalFx& fx = snap.global_fx;
+    fx.present             = 1;
+    fx.reverb_size01       = reverb_size01_;
+    fx.predelay01          = reverb_predelay01_;
+    fx.prefilter01         = reverb_prefilter01_;
+    fx.input_diffusion1_01 = reverb_input_diffusion1_01_;
+    fx.input_diffusion2_01 = reverb_input_diffusion2_01_;
+    fx.decay_diffusion01   = reverb_decay_diffusion01_;
+    fx.damping01           = reverb_damping01_;
+    fx.delay               = GetDelayState();
     PerformanceStore::SynthSnapshot::Info& in = snap.info;
     in.granular_on        = granular_enabled_;
     in.dexed_on           = dexed_enabled_;
@@ -10011,6 +10039,21 @@ bool Ui::ApplySynthSnapshot(PerformanceStore::SynthSnapshot& snap, size_t audio_
     // Sampler's kit couldn't be found. DXD-A's slot/unsaved state live in
     // the "active" fields, so A is made active while applying; the pages
     // go back to whichever engine they were editing at the end.
+    // The global reverb and delay, when it has them (Bypass's sends stay).
+    if(snap.global_fx.present)
+    {
+        const PerformanceStore::SynthSnapshot::GlobalFx& fx = snap.global_fx;
+        reverb_size01_               = Clamp01(fx.reverb_size01);
+        reverb_predelay01_           = Clamp01(fx.predelay01);
+        reverb_prefilter01_          = Clamp01(fx.prefilter01);
+        reverb_input_diffusion1_01_  = Clamp01(fx.input_diffusion1_01);
+        reverb_input_diffusion2_01_  = Clamp01(fx.input_diffusion2_01);
+        reverb_decay_diffusion01_    = Clamp01(fx.decay_diffusion01);
+        reverb_damping01_            = Clamp01(fx.damping01);
+        PerformanceStore::DelayState d = fx.delay;
+        d.bypass_send01              = bypass_delay_send01_;
+        ApplyDelayState(d);
+    }
     const int dex_was = dexed_active_;
     SelectDexedEngine(0);
     const PerformanceStore::SynthSnapshot::Info& in = snap.info;
@@ -11186,7 +11229,7 @@ void Ui::TriggerSaveMidiDefaults()
     for(int e = 0; e < PerformanceStore::kMidiDefaultEngines; e++)
         channels[e] = *MidiDefaultChannel(e);
     if(PerformanceStore::SaveMidiDefaults(channels))
-        snprintf(midi_status_, sizeof(midi_status_), "Saved as default");
+        snprintf(midi_status_, sizeof(midi_status_), "Default saved");
     else
         snprintf(midi_status_, sizeof(midi_status_), "Fail:%s", PerformanceStore::GetLastError());
 }
@@ -11279,8 +11322,9 @@ void Ui::DrawMidiScreen()
                              !sel);
     }
 
-    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Engine",
-                     midi_status_, "", "Channel");
+    // A save's result in place of K1's name while it shows.
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, midi_status_[0] ? midi_status_ : "Engine", "", "",
+                     "Channel");
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
                      pedal_reversed_ ? "Sus-Pedal:Rev" : "Sus-Pedal:Norm", "", "Learn",
                      "Hold=Def");
@@ -12339,7 +12383,7 @@ void Ui::DrawDexedScreen()
     switch(dexed_param_page_)
     {
         case DexedParamPage::Algo: page_name = "Algo"; break;
-        case DexedParamPage::Feedback: page_name = "Feedback"; break;
+        case DexedParamPage::Feedback: page_name = "FdBack"; break;
         case DexedParamPage::Vibrato: page_name = "MOD"; break;
         case DexedParamPage::Brightness: page_name = "Bright"; break;
         case DexedParamPage::EnvSpeed: page_name = "EnvSpd"; break;
@@ -12349,7 +12393,7 @@ void Ui::DrawDexedScreen()
         case DexedParamPage::Fold: page_name = "DX-FOLD"; break;
         case DexedParamPage::MIDI: page_name = "MIDI"; break;
         case DexedParamPage::Split: page_name = "Split"; break;
-        case DexedParamPage::Advanced: page_name = "Advanced"; break;
+        case DexedParamPage::Advanced: page_name = "Voice"; break; // the full DX7 voice
         case DexedParamPage::Preset: page_name = "Preset"; break;
         case DexedParamPage::User: page_name = "User"; break;
         case DexedParamPage::Import: page_name = "Import"; break;
@@ -14433,13 +14477,21 @@ void Ui::DrawDx7EnvelopeShape(int top, int bottom, const uint8_t rates[4], const
         int  mx = (xa + xb) / 2, my = (ya + yb) / 2;
         char num[2] = {(char)('0' + n), 0};
         int  lx = yb < ya ? mx - 5 : (yb > ya ? mx + 3 : mx - 1);
+        // Clear of the squares at both ends (a minimum-width slope would
+        // put it on one, drawn over it afterwards); R4's start has none.
+        const int ink = TomThumbInkWidth(num);
+        if(xa != x_off && lx < xa + kHalf + 2)
+            lx = xa + kHalf + 2;
+        if(lx + ink > xb - kHalf - 2)
+            lx = xb - kHalf - 2 - ink;
         int  ly = my - 3;          // baseline: glyph spans my-7..my-3
         if(ly - 4 < top + 6)
             ly = my + 8;           // no room above -- glyph my+4..my+8
         // A rate the knobs are editing gets its number reversed out of a
         // small filled box -- the same marking as a filled level square.
-        if(hl)
-            disp_->DrawRect(lx - 1, ly - 5, lx + TomThumbInkWidth(num), ly + 1, true, true);
+        // Either way on a cleared box: the pitch EG's dotted centre line
+        // breaks round the number rather than running through it.
+        disp_->DrawRect(lx - 1, ly - 5, lx + TomThumbInkWidth(num), ly + 1, hl, true);
         TomThumbDrawText(disp_, lx, ly, num, !hl);
     };
     for(int i = 0; i < 3; i++)
@@ -18379,7 +18431,13 @@ void Ui::DrawDexedSplitPage()
     }
 
     // Zone: a span with end stops and its letter on a small plate.
+    // With the split at either end of the keyboard a zone has no room
+    // (none at all: nothing drawn) or too little for its plate (the span
+    // alone; the header still names both) -- else the plate would go off
+    // the screen or over the marker.
     auto zone = [&](int x0, int x1, int y, const char* label) {
+        if(x1 < x0)
+            return;
         disp_->DrawLine(x0, y, x1, y, true);
         disp_->DrawLine(x0, y - 2, x0, y + 2, true);
         disp_->DrawLine(x1, y - 2, x1, y + 2, true);
@@ -18387,6 +18445,8 @@ void Ui::DrawDexedSplitPage()
         // clear pixels either side and one above and below.
         int tx = (x0 + x1) / 2 - TomThumbAdvanceWidth(label) / 2;
         int iw = TomThumbInkWidth(label);
+        if(tx - 2 <= x0 || tx + iw + 1 >= x1)
+            return;
         disp_->DrawRect(tx - 2, y - 4, tx + iw + 1, y + 2, true, true);
         TomThumbDrawText(disp_, tx, y + 2, label, false);
     };

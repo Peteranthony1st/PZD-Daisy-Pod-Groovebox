@@ -777,6 +777,21 @@ struct SynthSnapshot
         SupersawSynth::SupersawPresetData preset;
     };
     Supersaw supersaw;
+    // Global:Reverb and Global:Delay (Bypass's own sends stay as they
+    // are). present 0, a snapshot from before: the current ones are kept.
+    struct GlobalFx
+    {
+        int32_t    present             = 0;
+        float      reverb_size01       = 0.6f;
+        float      predelay01          = 0.1f;
+        float      prefilter01         = 0.85f;
+        float      input_diffusion1_01 = 0.75f;
+        float      input_diffusion2_01 = 0.625f;
+        float      decay_diffusion01   = 0.70f;
+        float      damping01           = 0.05f;
+        DelayState delay;
+    };
+    GlobalFx global_fx;
 };
 constexpr int kMaxSynthSnapshots = 99;
 

@@ -64,6 +64,10 @@ void TempoClock::SetBpm(float bpm)
     if(locked_)
         return;
     bpm_ = Clamp(bpm, 50.f, 240.f);
+    // A slower tempo fits fewer bars in kMaxLoopSeconds: Bars comes down
+    // with it (as SetBars() would, and a Performance's load does), so the
+    // loop never outgrows the layers' buffers.
+    SetBars(bars_);
 }
 
 int TempoClock::MaxBarsForBpm(float bpm)

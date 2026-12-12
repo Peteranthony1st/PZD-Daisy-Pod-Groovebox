@@ -1213,7 +1213,11 @@ void ControlTimerCallback(void*)
                 supersaw.SetPitchBend14bit((uint16_t)raw);
             }
         }
-        else if(event.type == ControlChange)
+        // CC 120-127 arrive as Channel Mode (the parser's type for them):
+        // All Sound Off (120) and All Notes Off (123) are handled with the
+        // Control Changes below; the rest stay unused, as before.
+        else if(event.type == ControlChange
+                || (event.type == ChannelMode && (event.data[0] == 120 || event.data[0] == 123)))
         {
             ControlChangeEvent cc = event.AsControlChange();
             if(cc.control_number == 1) // mod wheel

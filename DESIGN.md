@@ -93,7 +93,7 @@ One consistent grammar everywhere:
 - **Click** the encoder: one level in or one level back, the same rule
   everywhere. In: Home drills into the layer under the cursor; a Global
   page hosting a screen (`Global:DXD-A`/`DXD-B`/`Ensemble`/`Granular`/
-  `SMPVO`/`SMPDR`/`Mixer`) enters it; Dexed's Advanced page enters
+  `SMPVO`/`SMPDR`/`Mixer`) enters it; Dexed's Voice page enters
   `Screen::DexedOperator`. Back: a layer's pages go to Home; an engine
   screen or `Screen::Mixer` returns to the Global page it was entered
   from (`global_page_` is left untouched while inside, so no bookkeeping
@@ -199,8 +199,8 @@ Full control map:
 | Global: SMPDR | — | — | Toggle SMPDR on/off (disables SMPVO) | — |
 | Global: Looper | — | — | Toggle the whole 4-layer loop system on/off (also resets `TempoClock`'s phase) | Toggle Default On/Off (looper enabled at power-on; saved immediately). Encoder click opens Home |
 | Global: Mixer | Master Vol (same value as Home's K1 and the Mixer's Master channel) | Bypass Vol (same as the Mixer's Bypass channel) | Toggle the CPU profile view | — (entry point + overview grid; bottom row = CPU avg/peak, see *Screen::Mixer* below) |
-| Dexed: Algo | — (view-only diagram; ALGORITHM is set in Advanced) | — | — | — |
-| Dexed: Feedback | Feedback amount (0-7) | — | — | — |
+| Dexed: Algo | — (view-only diagram; ALGORITHM is set in Voice) | — | — | — |
+| Dexed: FdBack | Feedback amount (0-7) | — | — | — |
 | Dexed: Vibrato | LFO speed | LFO pitch-mod depth | — | — |
 | Dexed: Brightness | Modulator level scale (0x..2x, center = as saved) | — | — | — |
 | Dexed: EnvSpeed | All-operator envelope rate scale (0x..2x, center = as saved) | — | — | — |
@@ -210,7 +210,7 @@ Full control map:
 | Dexed: DX-FOLD | Fold Amount (0% = exact unity bypass) | Output trim (100% = unchanged) | — | — |
 | Dexed: MIDI | MIDI channel (Omni, 1-16): shared while locked, else the edited engine's | MAX VOICES (1-16, power-on default 12; capped by `DexedVoiceRoom()`) | Lock On/Off (`dexed_midi_lock_`) | — |
 | Dexed: Split | Split point (`kDexedSplitLowNote`..`kDexedSplitHighNote`, C#1–F5) | Octave shift -2..+2 of A or B | Layer / Split | K2 target A / B (re-seeds pickup) |
-| Dexed: Advanced | — | — | — | — (push encoder to enter Screen::DexedOperator) |
+| Dexed: Voice | — | — | — | — (push encoder to enter Screen::DexedOperator) |
 | Dexed: Import | — | Scroll `DEXED IMPORT/` .syx files | — | Hold 800ms = import |
 | Dexed: Preset | Groups (Roms/Dexed/Imports), then folders | Presets in an open folder | Back | Open / tap loads (stays) |
 | Dexed: User | ChoosingSave: Overwrite/Save New | Scroll New + user saves | Idle: Save; else Back | Load (tap) / hold 800ms = confirm Save |
@@ -6916,3 +6916,80 @@ the Dexed bus); the grid edits against the real sequencer. The page in
 headless Chrome against a stand-in Groovebox built from the same code,
 driven over the DevTools protocol: every edit, the sliders, zoom, the
 pictures at Retina density; the scope on the real Groovebox's USB audio.
+
+## The audits on the computer
+
+Two programs in `tools/manual/host` run the firmware's own Ui (the
+manual's renderer's build: real ui.cpp, engines, sequencer and store, a
+fake card in a folder), built with UBSan so an index out of range shows.
+
+**The screen audit** (`audit.sh`, audit.cpp) walks every page at random,
+a million steps a walk, and checks each frame as it's drawn: text off
+the screen, 6x8 text cut short, text inked onto something already lit
+(other text, a line, a box's edge, a knob row's circle or square) or drawn
+over afterwards. Covers are allowed: a filled box of either colour, and a
+pop-up's frame round one. `report.html` has a picture of each problem.
+What it found: a triple-click panic put back the page from its first
+click, so a click, a turn to an audio track and two more clicks left a
+track's pages showing with no track -- `HomeSeqTrack()` -1 handed to the
+sequencer as an index, writing before its arrays (the count now starts
+over on any turn or button, and a track's pages with no track go back to
+Home); Global:Snap's line over the circle; Dexed's FEEDBACK/ADVANCED
+titles leaving the star no room before B1 (now FdBack, Voice); long names
+after "Now:" cut by the 6x8 font (WriteUpper() now falls back to Tom
+Thumb); Global:MIDI's save result drawn over K1's name; the Split page's
+zone letters off the screen with the split at either end; the Voice
+editor's envelope slope numbers landing on the level squares or on the
+pitch EG's dotted centre line.
+
+**The file audit** (files.cpp) saves each kind of file through the Ui's
+own calls, loads it, saves over it, and compares the two byte for byte:
+Performances, snapshots, and Dexed, Ensemble, Organ, Supersaw, Grains,
+SMPVO and SMPDR presets; then each folder's list against the card, banks
+past 32, duplicate and delete. Allowed differences, worked out from the
+structs: the sampler presets' padding (carried in from whatever file they
+came from), and a chained track starting over from its chain's first
+pattern. What it found: lowering the BPM left Bars where it was, past
+what fits in kMaxLoopSeconds (8 bars at 75 BPM; a load then brought it
+to 6) -- `TempoClock::SetBpm()` now brings Bars down with it.
+
+**Snapshots carry the global reverb and delay**: a twelfth section,
+`GlobalFx` (every Global:Reverb setting and the Delay's, not Bypass's
+sends). A snapshot from before has `present` 0 and leaves them alone.
+
+**The MIDI audit** (midi.cpp) runs libDaisy's MidiParser -- what the MIDI
+IN jack and USB MIDI both go through -- against a reference written from
+the MIDI 1.0 spec, on random streams (running status, real-time bytes
+mid-message, System Common, SysEx of any length, stray data, garbage).
+What it found, fixed in the libDaisy fork: a SysEx missing its F7
+swallowed every message after it until some later F7 (any status byte now
+ends it, and the incomplete SysEx is dropped); a Control Change 120-127
+made running status Channel Mode, so a CC after it with running status
+came out as Channel Mode (with the last one's type), and a CC 120-127 sent
+with running status wasn't Channel Mode at all (running status now stays
+Control Change, Channel Mode decided as each message completes);
+running status was never initialised, nor cleared by System Common (a
+stray data byte became part of a message). Then 4 million streams, about
+200 million messages, matched exactly. And in main.cpp: All Notes Off (CC
+123) and All Sound Off (CC 120) arrive as Channel Mode, which the handler
+(written for Control Change) never saw -- they're let in now.
+
+**The editor protocol's audit** (editorfuzz.cpp) sends editor.cpp a
+million random SysEx messages a run -- every command with random and
+out-of-range arguments, unknown ones, short and long, the wrong ID -- and
+then checks it still answers. Clean (the harness needs the sequencer's
+Tick(), as main.cpp's control tick calls it, to apply the edits queued).
+
+**The audio audit** (audio.cpp) renders every engine offline in 48-frame
+blocks after random settings (a third of the editor's settings, through
+its own setters) and random sounds: random chords, bend and mod wheel for
+2 s, then every note off. Checked: NaN/Inf, a sample past +-8, and a voice
+still sounding 12 s on and no longer fading; the reverb and delay on the
+sends the same way. Allowed: a DX7 voice with an operator's Level 4 above
+0 sounds on after key off (as on a DX7), and delay feedback above 90% or
+reverb decay above 99% ring on. Clean.
+
+**On the Pod over USB**, 30 s of random MIDI on all 16 channels (notes,
+CCs, bend, pressure, clock), then every note off and the pedal up (by
+Global:MIDI's Pedal: Rev makes 127 up): silent within 4 s, every time,
+and still answering. CC 123 or 120 alone silences a held chord.

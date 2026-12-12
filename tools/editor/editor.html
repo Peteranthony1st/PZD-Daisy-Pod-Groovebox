@@ -374,7 +374,7 @@
   <div class="dbar dopts">
     <span class="grp">Chord <select id="dchord"></select></span>
     <span class="grp" id="dkeyg" hidden>Key <select id="dkey"></select><select id="dscale"><option>Major</option><option>Minor</option></select></span>
-    <button class="tog" id="dkeys" title="Play from the computer keyboard: A–L white keys, W E T Y U O P black, Z/X octave">Computer keys</button>
+    <button class="tog" id="dkeys" title="Play from the computer keyboard: A–L white keys, W E T Y U O P black, Z/X octave; with the pads, Z–, Q–I and A–K are their three rows">Computer keys</button>
     <button class="tog" id="dpadsb" title="Drum pads (on by itself for SMPDR)">Pads</button>
     <span class="grp" id="dwhat"></span>
   </div>
@@ -1014,18 +1014,27 @@ function dockStart() {
     if (n !== null && n !== dragging) { noteOff(dragging); dragging = n; noteOn(n); }
   });
   addEventListener("pointerup", () => { if (dragging !== false) { noteOff(dragging); dragging = false; } });
-  // The computer's keys: A W S E D F T G Y H U J K O L P ; ' -- a piano row.
+  // The computer's keys: A W S E D F T G Y H U J K O L P ; ' -- a piano row;
+  // with the pads, three rows as the pads' three, pad 1 bottom left:
+  // Z..comma pads 1-8 (C2 up), A..K 9-16, Q..I 17-24.
   const MAP = "awsedftgyhujkolp;'";
+  const PADS = "zxcvbnm,asdfghjkqwertyui";
+  const keyNote = (k) => {
+    if (padsShown()) { const i = PADS.indexOf(k); return i >= 0 ? 36 + i : null; }
+    const i = MAP.indexOf(k);
+    return i >= 0 ? kb.base + 12 + i : null;
+  };
+  const sounding = new Map(); // key -> note, so a key lets go of what it started
   addEventListener("keydown", (e) => {
     if (!kb.keys || e.metaKey || e.ctrlKey || e.altKey || e.repeat || /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
     const k = e.key.toLowerCase();
-    if (k === "z" || k === "x") { oct(k === "z" ? -1 : 1); e.preventDefault(); return; }
-    const i = MAP.indexOf(k);
-    if (i >= 0) { e.preventDefault(); noteOn(kb.base + 12 + i); }
+    if (!padsShown() && (k === "z" || k === "x")) { oct(k === "z" ? -1 : 1); e.preventDefault(); return; }
+    const n = keyNote(k);
+    if (n !== null) { e.preventDefault(); sounding.set(k, n); noteOn(n); }
   });
   addEventListener("keyup", (e) => {
-    const i = MAP.indexOf(e.key.toLowerCase());
-    if (i >= 0) noteOff(kb.base + 12 + i);
+    const k = e.key.toLowerCase();
+    if (sounding.has(k)) { noteOff(sounding.get(k)); sounding.delete(k); }
   });
   // Nothing left sounding when the page loses the keys or the mouse.
   addEventListener("blur", allOff);

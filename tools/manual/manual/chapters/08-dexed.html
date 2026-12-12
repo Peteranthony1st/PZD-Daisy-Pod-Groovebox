@@ -8,12 +8,12 @@
 <div class="side">
   <figure><pre class="shot" id="dx-algo">@engine 22</pre></figure>
   <div><h3>Algo</h3>
-  <p>The loaded sound's algorithm, drawn like the DX7's own: operator 1 on the left, every carrier on the row above OUT, filled boxes are carriers, outlined ones modulators, and FB marks the feedback. Set the algorithm in the Advanced editor.</p></div>
+  <p>The loaded sound's algorithm, drawn like the DX7's own: operator 1 on the left, every carrier on the row above OUT, filled boxes are carriers, outlined ones modulators, and FB marks the feedback. Set the algorithm in the Voice editor.</p></div>
 </div>
 
 <table>
   <tr><th>Page</th><th>K1</th><th>K2</th><th>B1</th><th>B2</th></tr>
-  <tr><td>Feedback</td><td>Feedback, 0–7</td><td></td><td></td><td></td></tr>
+  <tr><td>FdBack</td><td>Feedback, 0–7</td><td></td><td></td><td></td></tr>
   <tr><td>Vibrato</td><td>LFO speed</td><td>Pitch-mod depth</td><td></td><td></td></tr>
   <tr><td>Brightness</td><td>Modulator level (centre = as saved)</td><td></td><td></td><td></td></tr>
   <tr><td>EnvSpeed</td><td>Envelope rates (centre = as saved)</td><td></td><td></td><td></td></tr>
@@ -23,7 +23,7 @@
   <tr><td>DX-FOLD <em>bus</em></td><td>Fold amount (0 = off)</td><td>Output trim</td><td></td><td></td></tr>
   <tr><td>MIDI</td><td>MIDI channel</td><td>Voices, 1–16</td><td>Lock on/off</td><td></td></tr>
   <tr><td>Split</td><td>Split point, C#1–F5</td><td>Octave shift, ±2</td><td>Layer / Split</td><td>K2 → A or B</td></tr>
-  <tr><td>Advanced</td><td colspan="4">Click to open the full DX7 voice editor (below).</td></tr>
+  <tr><td>Voice</td><td colspan="4">Click to open the full DX7 voice editor (below).</td></tr>
   <tr><td>Import</td><td></td><td>Pick a <code>.syx</code> file</td><td></td><td>Hold: import it</td></tr>
   <tr><td>Preset</td><td>Roms, Dexed, Imports, then folders</td><td>Sounds in the folder</td><td>Back</td><td>Open / load</td></tr>
   <tr><td>User</td><td colspan="4">Your saves, as on every engine (Chapter 7).</td></tr>
@@ -46,14 +46,14 @@ turn 10</pre></figure>
 </div>
 <p>Loading a preset into one engine while the other is on changes only that engine's sound, not the shared bus, so choosing B's sound doesn't reset A's filter or mix.</p>
 
-<h2>The Advanced editor</h2>
+<h2>The Voice editor</h2>
 <div class="side">
   <figure><pre class="shot" id="dx-eg">@engine 22
 turn 11
 click
 turn 4</pre></figure>
   <div>
-  <p>Click on the Advanced page to open the full DX7 voice, with the DX7's own parameter names. The first ten pages edit one operator: B1 picks OP1–OP6, and the title shows which (with OFF when it's switched off). The last six are voice pages for the whole sound. A click goes back to Advanced.</p>
+  <p>Click on the Voice page to open the full DX7 voice, with the DX7's own parameter names. The first ten pages edit one operator: B1 picks OP1–OP6, and the title shows which (with OFF when it's switched off). The last six are voice pages for the whole sound. A click goes back to Voice.</p>
   <p>The envelope pages draw the envelope like the DX7's own picture: L1–L4 are numbered squares and R1–R4 the slopes between them. The line starts at L4, holds at L3 until the dotted OFF line (key release), and R4 falls back to L4. What the knobs change is highlighted.</p>
   </div>
 </div>

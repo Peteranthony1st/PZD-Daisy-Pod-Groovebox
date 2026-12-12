@@ -1,11 +1,15 @@
 <h1>The computer editor</h1>
 
-<p>Plugged into a computer, the Groovebox can be played and edited from a big screen: every setting it has, and its MIDI tracks as grids large enough to put notes in with a mouse. The editor is one file, <code>PZD-Groovebox-Editor.html</code>, on the root of the SD card template and a download with each release. Nothing is installed and nothing goes online: it's a page in Chrome, talking to the Groovebox over the USB cable.</p>
+<p>Plugged into a computer, the Groovebox can be played and edited from a big screen: every setting it has, and its MIDI tracks as grids large enough to put notes in with a mouse. The editor is one page in Chrome, talking only to the Groovebox over the USB cable; nothing is installed. Open it either way:</p>
+<ul>
+  <li><strong>Online:</strong> <code>peteranthony1st.github.io/PZD-Daisy-Pod-Groovebox/tools/editor/editor.html</code>, always the latest release's editor. Bookmark it.</li>
+  <li><strong>As a file:</strong> <code>PZD-Groovebox-Editor.html</code>, a download with each release and on the root of the SD card template. Keep it on the computer: from the card, copy it across once (<code>Global:USB</code>, Start, Restart; copy the file; eject). While its card is a USB drive the Pod isn't the Groovebox, so the editor can't be used from there.</li>
+</ul>
 
 <h2>Connecting</h2>
 <ol>
   <li>Connect the Groovebox to the computer by USB, with USB disk off (Chapter 14).</li>
-  <li>Open <code>PZD-Groovebox-Editor.html</code> in <strong>Chrome</strong> and allow MIDI access when it asks.</li>
+  <li>Open the editor in <strong>Chrome</strong> (online or the file on your computer) and allow MIDI access when it asks.</li>
   <li>The editor reads every setting from the Groovebox, a few seconds, and shows <strong>Connected</strong>.</li>
 </ol>
 <p>From then on it's live both ways. Move something in the editor and the Groovebox changes as if you had turned its knob; turn a knob, record or load on the Groovebox and the editor follows. The tabs along the top pick what you see; the red bar sits under the one that's open.</p>
@@ -78,7 +82,7 @@
 <p>Along the bottom of the editor is a keyboard to play the Groovebox with: a piano, or with <strong>Pads</strong> the 24 drum pads (pad 1 at the bottom left, as SMPDR's). It plays as the Groovebox's own keys do, through the arpeggiators, and an armed track records it.</p>
 <ul>
   <li><strong>Play</strong> picks what it plays: <strong>Page</strong>, the engine of the tab you're on, or one or more engines (to layer them), or a MIDI track. <strong>Split</strong> gives the keys above a point a second choice: Shift-click a key to set the point.</li>
-  <li><strong>Computer keys</strong> plays it from the computer's keyboard: A&ndash;L the white keys, W E T Y U O P the black, Z and X an octave down and up.</li>
+  <li><strong>Computer keys</strong> plays it from the computer's keyboard: A&ndash;L the white keys, W E T Y U O P the black, Z and X an octave down and up. With the pads, three rows of keys are their three rows: Z to comma the bottom (pads 1&ndash;8), A to K the middle, Q to I the top.</li>
   <li><strong>Chord</strong> plays a chord on each key: Major, Minor, 7, Maj7, m7, sus2, sus4, Power, or <strong>In key</strong> (the chord each note has in a key and scale you pick).</li>
   <li>The arrows at the ends move it an octave. Its title folds it away.</li>
 </ul>
