@@ -409,9 +409,11 @@ to the Groovebox over the cable.
   arpeggiators, and an armed track records what you play. **Computer
   keys** plays it from the keyboard (A–L the white keys, W E T Y U O P
   the black, Z / X an octave down / up; with the pads, Z–, A–K and Q–I
-  are their bottom, middle and top rows), and **Chord** plays a chord per
-  key: Major, Minor, 7, Maj7, m7, sus2, sus4, Power, or chords in a key
-  and scale.
+  are their bottom, middle and top rows), **MIDI keyboard** plays it from
+  a MIDI keyboard plugged into the computer (its notes at their own
+  velocity, its pitch bend, mod wheel and sustain pedal on what it
+  plays), and **Chord** plays a chord per key: Major, Minor, 7, Maj7,
+  m7, sus2, sus4, Power, or chords in a key and scale.
 - **Scope** — click the box in the header: the Groovebox's sound as it
   arrives over USB audio (Chrome asks to use it once), drawn as the
   Pod's scopes draw it, with its level.

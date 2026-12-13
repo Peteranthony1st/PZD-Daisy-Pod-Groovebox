@@ -34,6 +34,7 @@ size_t Room() { return 512; }
 int    Bars() { return tempo.GetBars(); }
 void   Preview(int, int, int) {}
 void   Key(int, int, int, int) {}
+void   Control(int, int, int, int) {}
 // The Pod's answers, for reading a setting back.
 std::vector<uint8_t> g_last;
 void                 Send(const uint8_t* b, size_t n) { g_last.assign(b, b + n); }
@@ -193,7 +194,7 @@ int main(int argc, char** argv)
                        &ui};
     Editor::Init(en, Send, Room);
     Editor::InitTracks(&sequencer, Bars, Preview);
-    Editor::SetKeyboard(Key);
+    Editor::SetKeyboard(Key, Control);
     static DattorroReverb        reverb;
     static DattorroReverbStorage reverb_storage;
     reverb.Init(kSr, reverb_storage);

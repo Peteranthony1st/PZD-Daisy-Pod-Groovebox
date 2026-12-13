@@ -78,6 +78,13 @@ class MidiSequencer;
 //     22 kind target note vel    kind 0: an engine (sequencer.h's
 //                                numbering), 1: a MIDI track 0..7;
 //                                vel 0 lets the key go
+//     23 kind target what a b    its wheels and pedal, for that engine or
+//                                track's engine alone: what 0 pitch bend
+//                                (a b its 14 bits, low first), 1 mod
+//                                wheel a, 2 sustain pedal a (CC 64's
+//                                value, Global:MIDI's Reversed applies),
+//                                3 the pedal let go (nothing playing
+//                                there now)
 //
 // Grains' sound, to draw: an overview of its recording (the loudest and
 // quietest point of each of 1000 slices of the left channel), and while
@@ -130,8 +137,9 @@ void Init(const Engines& engines, void (*send)(const uint8_t* bytes, size_t n), 
 // sound a note for a moment (the grid's preview).
 void InitTracks(MidiSequencer* seq, int (*loop_bars)(),
                 void (*preview)(int engine, int note, int velocity));
-// Where the editor's keyboard plays (see 22 above); called from Push().
-void SetKeyboard(void (*key)(int kind, int target, int note, int velocity));
+// Where the editor's keyboard plays (see 22 and 23 above); called from Push().
+void SetKeyboard(void (*key)(int kind, int target, int note, int velocity),
+                 void (*control)(int kind, int target, int what, int value));
 // One SysEx message's body (no F0, no F7).
 void Push(const uint8_t* data, size_t len);
 void Update(uint32_t now_ms);

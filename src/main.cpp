@@ -1061,6 +1061,60 @@ static bool SustainDown(uint8_t raw)
     return raw != 0 && ((raw == 2) != g_sus_reversed);
 }
 
+// The editor keyboard's wheels and pedal (editor.h, 23): for the one
+// engine it plays, or a track's engine, as a keyboard's on that engine's
+// MIDI channel would be -- but no other engine sharing the channel.
+static void EditorControl(int kind, int target, int what, int value)
+{
+    int e = -1;
+    if(kind == 0 && target >= 0 && target < kSusEngines)
+        e = target;
+    else if(kind == 1 && target >= 0 && target < MidiSequencer::kTracks)
+        e = sequencer.GetEngine(target);
+    if(e < 0 || e >= kSusEngines)
+        return;
+    if(what == 0) // pitch bend, 0..16383 (Grains has none)
+    {
+        const uint16_t raw = (uint16_t)(value > 16383 ? 16383 : value);
+        switch(e)
+        {
+            case kSusDexedA: dexed.SetPitchBend14bit(raw); break;
+            case kSusDexedB: dexed_b.SetPitchBend14bit(raw); break;
+            case kSusEnsemble: ensemble.SetPitchBend14bit(raw); break;
+            case kSusOrgan: organ.SetPitchBend14bit(raw); break;
+            case kSusSmpvo: sample_synth.SetPitchBend14bit(raw); break;
+            case kSusSmpdr: sample_drum.SetPitchBend14bit(raw); break;
+            case kSusSupersaw: supersaw.SetPitchBend14bit(raw); break;
+        }
+    }
+    else if(what == 1) // mod wheel (Grains has none)
+    {
+        const float v = (float)(value & 0x7F) / 127.f;
+        switch(e)
+        {
+            case kSusDexedA: dexed.SetModWheel01(v); break;
+            case kSusDexedB: dexed_b.SetModWheel01(v); break;
+            case kSusEnsemble: ensemble.SetModWheel01(v); break;
+            case kSusOrgan: organ.SetModWheel01(v); break;
+            case kSusSmpvo: sample_synth.SetModWheel01(v); break;
+            case kSusSmpdr: sample_drum.SetModWheel01(v); break;
+            case kSusSupersaw: supersaw.SetModWheel01(v); break;
+        }
+    }
+    else if(what == 2) // sustain pedal, as CC 64 (see the MIDI loop)
+    {
+        const uint8_t raw = (value & 0x7F) >= 64 ? 2 : 1;
+        g_sus_raw_any     = raw;
+        g_sus_raw[e]      = raw;
+        SustainPedal(e, SustainDown(raw));
+    }
+    else if(what == 3) // the pedal let go: "nothing yet", up either way
+    {
+        g_sus_raw[e] = 0;
+        SustainPedal(e, false);
+    }
+}
+
 void ControlTimerCallback(void*)
 {
     hw.ProcessAllControls();
@@ -2691,7 +2745,7 @@ int main(void)
         &sequencer, [] { return tempo.GetBars(); },
         [](int engine, int note, int velocity) { ui.Preview(engine, note, velocity); });
     memset(g_ed_track_engine, -1, sizeof(g_ed_track_engine));
-    Editor::SetKeyboard(&EditorKey);
+    Editor::SetKeyboard(&EditorKey, &EditorControl);
     ui.SetSequencer(&sequencer);
     ui.SetArpeggiator(&g_arp);
     ui.SetDuckDetector(&g_duck_detector);

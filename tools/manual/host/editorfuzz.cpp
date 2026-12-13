@@ -29,10 +29,11 @@ size_t Room() { return 512; }
 int    Bars() { return tempo.GetBars(); }
 void   Preview(int, int, int) {}
 void   Key(int, int, int, int) {}
+void   Control(int, int, int, int) {}
 
 const uint8_t kId[3]       = {0x7D, 0x50, 0x5A};
 const uint8_t kCommands[] = {0x01, 0x03, 0x05, 0x07, 0x08, 0x10, 0x12, 0x14, 0x18, 0x19, 0x1A, 0x1B, 0x1C,
-                             0x1D, 0x1E, 0x1F, 0x20, 0x22, 0x24, 0x26, 0x28, 0x2A, 0x2C, 0x30, 0x32, 0x34,
+                             0x1D, 0x1E, 0x1F, 0x20, 0x22, 0x23, 0x24, 0x26, 0x28, 0x2A, 0x2C, 0x30, 0x32, 0x34,
                              0x40, 0x42, 0x44, 0x46, 0x38};
 uint8_t        R7() { return (uint8_t)(rand() % 3 == 0 ? (rand() % 2 ? 0x7F : 0) : rand() % 128); }
 } // namespace
@@ -45,7 +46,7 @@ int main(int argc, char** argv)
     Editor::Engines e{&granular, &dexed, &dexed_b, &ensemble, &organ, &supersaw, &sample_synth, &sample_drum, &ui};
     Editor::Init(e, Send, Room);
     Editor::InitTracks(&sequencer, Bars, Preview);
-    Editor::SetKeyboard(Key);
+    Editor::SetKeyboard(Key, Control);
     for(long i = 0; i < messages; i++)
     {
         std::vector<uint8_t> m;

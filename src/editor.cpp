@@ -1673,6 +1673,7 @@ Seq* g_seq = nullptr;
 int (*g_loop_bars)() = nullptr;
 void (*g_preview)(int, int, int) = nullptr;
 void (*g_key)(int, int, int, int)  = nullptr;
+void (*g_control)(int, int, int, int) = nullptr;
 int      g_watch = -1;          // the track the editor shows
 uint32_t g_seen[Seq::kTracks];  // each track's version as last told
 uint32_t g_watch_pos = 0xFFFFFFFF;
@@ -2305,7 +2306,12 @@ void InitTracks(MidiSequencer* seq, int (*loop_bars)(), void (*preview)(int engi
     g_preview   = preview;
 }
 
-void SetKeyboard(void (*key)(int kind, int target, int note, int velocity)) { g_key = key; }
+void SetKeyboard(void (*key)(int kind, int target, int note, int velocity),
+                 void (*control)(int kind, int target, int what, int value))
+{
+    g_key     = key;
+    g_control = control;
+}
 
 void Push(const uint8_t* data, size_t len)
 {
@@ -2314,6 +2320,13 @@ void Push(const uint8_t* data, size_t len)
     {
         if(g_key)
             g_key(data[4], data[5], data[6] & 0x7F, data[7] & 0x7F);
+        return;
+    }
+    // Its wheels and pedal: the same.
+    if(len >= 9 && data[3] == 0x23 && memcmp(data, kId, 3) == 0)
+    {
+        if(g_control)
+            g_control(data[4], data[5], data[6], (data[7] & 0x7F) | (data[8] & 0x7F) << 7);
         return;
     }
     const uint32_t h = g_q_head;

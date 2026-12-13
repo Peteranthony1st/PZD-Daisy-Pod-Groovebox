@@ -160,7 +160,7 @@
   .pfolders button span { color: var(--dim); }
   .pfolders button.on { border-color: var(--text); }
   .pfolders button.has { color: var(--accent); }
-  .pnames { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); align-content: start; gap: 4px; }
+  .pnames { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 4px; }
   .pnames button { margin: 0; justify-content: flex-start; font-family: ui-monospace, Menlo, monospace; white-space: pre; }
   .pnames button span { color: #6a6a70; min-width: 2.2em; }
   .pnames button { min-width: 0; overflow: hidden; }
@@ -376,6 +376,7 @@
     <span class="grp" id="dkeyg" hidden>Key <select id="dkey"></select><select id="dscale"><option>Major</option><option>Minor</option></select></span>
     <button class="tog" id="dkeys" title="Play from the computer keyboard: A–L white keys, W E T Y U O P black, Z/X octave; with the pads, Z–, Q–I and A–K are their three rows">Computer keys</button>
     <button class="tog" id="dpadsb" title="Drum pads (on by itself for SMPDR)">Pads</button>
+    <span class="grp" title="A MIDI keyboard plugged into the computer, played as these keys are">MIDI keyboard <select id="dmidi"><option value="">None</option></select></span>
     <span class="grp" id="dwhat"></span>
   </div>
   <div class="dbody">
@@ -828,8 +829,8 @@ function kbLoad() {
   try { Object.assign(kb, JSON.parse(localStorage.getItem("pzd-kbd") || "{}"), { held: new Map() }); } catch (e) {}
 }
 function kbSave() {
-  const { base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded } = kb;
-  try { localStorage.setItem("pzd-kbd", JSON.stringify({ base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded })); } catch (e) {}
+  const { base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded, midiIn } = kb;
+  try { localStorage.setItem("pzd-kbd", JSON.stringify({ base, split, play, keys, pads, splitOn, chord, key, scale, dockFolded, midiIn })); } catch (e) {}
 }
 // Where one of the two targets sends: [[kind, target]...], or "midi".
 function targetsOf(p) {
@@ -859,29 +860,31 @@ function chordOf(note) {
   }
   return (CHORDS[kb.chord] || [0]).map((d) => note + d);
 }
-function noteOn(key) {
-  if (kb.held.has(key) || !output) return;
+// id tells apart what holds a key down (the screen, the computer's keys, a
+// MIDI keyboard's note), so each lets go only of what it started.
+function noteOn(key, vel = VEL, id = key) {
+  if (kb.held.has(id) || !output) return;
   const p = kb.play[kb.splitOn && key >= kb.split ? 1 : 0];
   const t = targetsOf(p);
   const notes = chordOf(key).filter((n) => n >= 0 && n < 128);
   const sent = [];
   for (const n of notes) {
-    if (t === "midi") { output.send([0x90, n, VEL]); sent.push(["midi", 0, n]); }
-    else for (const [k, x] of t) { send([0x22, k, x, n, VEL]); sent.push([k, x, n]); }
+    if (t === "midi") { output.send([0x90, n, vel]); sent.push(["midi", 0, n]); }
+    else for (const [k, x] of t) { send([0x22, k, x, n, vel]); sent.push([k, x, n]); }
   }
-  kb.held.set(key, sent);
+  kb.held.set(id, { key, sent });
   kbMark(key, true);
 }
-function noteOff(key) {
-  const sent = kb.held.get(key);
-  if (!sent) return;
-  kb.held.delete(key);
-  for (const [k, x, n] of sent) {
+function noteOff(id) {
+  const h = kb.held.get(id);
+  if (!h) return;
+  kb.held.delete(id);
+  for (const [k, x, n] of h.sent) {
     if (k === "midi") output.send([0x80, n, 0]); else send([0x22, k, x, n, 0]);
   }
-  kbMark(key, false);
+  if (![...kb.held.values()].some((o) => o.key === h.key)) kbMark(h.key, false);
 }
-function allOff() { for (const key of [...kb.held.keys()]) noteOff(key); }
+function allOff() { for (const id of [...kb.held.keys()]) noteOff(id); }
 function kbMark(key, on) {
   // The one showing: the pads share notes with the (hidden) keys.
   const el = ($("pads").hidden ? $("kbd") : $("pads")).querySelector(`[data-n="${key}"]`);
@@ -911,7 +914,7 @@ function drawKeys() {
     const sk = box.querySelector(`[data-n="${kb.split}"]`);
     if (sk) { const m = document.createElement("div"); m.className = "split"; m.style.left = sk.style.left; box.appendChild(m); }
   }
-  for (const key of kb.held.keys()) kbMark(key, true);
+  for (const h of kb.held.values()) kbMark(h.key, true);
 }
 // Pads: 24, as SMPDR's grid -- pad 1 (C2) bottom left.
 function drawPads() {
@@ -952,6 +955,14 @@ function dockUpdate() {
   const lo = describe(kb.play[0]), hi = describe(kb.play[1]);
   $("dwhat").textContent = "→ " + (kb.splitOn ? `${lo} below ${NAMES[kb.split % 12]}${Math.floor(kb.split / 12) - 1}, ${hi} above` : lo);
   if (pads) drawPads(); else drawKeys();
+  if (kbIn) {
+    for (const id of ctlRetarget().keys()) {
+      if (ctl.at.has(id)) continue;
+      if (ctl.bend !== 8192) ctlSend(id, 0, ctl.bend);
+      if (ctl.mod) ctlSend(id, 1, ctl.mod);
+      if (ctl.sus != null) ctlSend(id, 2, ctl.sus);
+    }
+  }
 }
 function playChips(id, i) {
   const box = $(id);
@@ -976,6 +987,89 @@ function playChips(id, i) {
   ENG.forEach((n, e) => add("e" + e, n));
   for (let t = 0; t < 8; t++) add("t" + t, "M" + (t + 1));
 }
+// A MIDI keyboard on the computer: its notes play as the keys here do
+// (Play, Split, Chord), each with its own velocity, lighting its key. Its
+// pitch bend, mod wheel and sustain pedal go to what it plays (both sides
+// of a split) and nothing else; a target it stops playing gets its pedal
+// let go and its wheels back to rest.
+let kbIn = null;
+const ctl = { bend: 8192, mod: 0, sus: null, at: new Map() }; // at: "k,x" -> what that target was sent
+function ctlTargets() {
+  const out = new Map();
+  for (const p of kb.splitOn ? kb.play : [kb.play[0]]) {
+    const t = targetsOf(p);
+    if (t === "midi") out.set("midi", null);
+    else for (const [k, x] of t) out.set(k + "," + x, [k, x]);
+  }
+  return out;
+}
+function ctlSend(id, what, v) {
+  if (!output) return;
+  const st = ctl.at.get(id) || {};
+  if (id === "midi") {
+    if (what === 0) output.send([0xE0, v & 0x7F, v >> 7]);
+    else if (what !== 3) output.send([0xB0, what === 1 ? 1 : 64, v]);
+    else { // up as the Pod reads it: Global:MIDI's Pedal Rev flips CC 64
+      const rev = settings[findSetting("Global", "MIDI", "Pedal")];
+      output.send([0xB0, 64, rev && rev.val ? 127 : 0]);
+    }
+  } else {
+    const [k, x] = id.split(",").map(Number);
+    send([0x23, k, x, what, v & 0x7F, v >> 7]);
+  }
+  if (what === 0) st.bend = v; else if (what === 1) st.mod = v; else st.sus = what === 2 ? v : null;
+  ctl.at.set(id, st);
+}
+// What it plays now: anything left behind back to rest.
+function ctlRetarget() {
+  const now = ctlTargets();
+  for (const [id, st] of [...ctl.at]) {
+    if (now.has(id)) continue;
+    if (st.sus != null) ctlSend(id, 3, 0);
+    if (st.bend != null && st.bend !== 8192) ctlSend(id, 0, 8192);
+    if (st.mod) ctlSend(id, 1, 0);
+    ctl.at.delete(id);
+  }
+  return now;
+}
+function kbInMessage(e) {
+  const [st, a, b] = e.data, type = st & 0xf0;
+  if (type === 0x90 && b > 0) noteOn(a, b, "m" + a);
+  else if (type === 0x80 || type === 0x90) noteOff("m" + a);
+  else if (type === 0xE0 || (type === 0xB0 && (a === 1 || a === 64))) {
+    const what = type === 0xE0 ? 0 : a === 1 ? 1 : 2, v = type === 0xE0 ? a | b << 7 : b;
+    if (what === 0) ctl.bend = v; else if (what === 1) ctl.mod = v; else ctl.sus = v;
+    for (const id of ctlRetarget().keys()) ctlSend(id, what, v);
+  }
+}
+function kbInPorts() {
+  if (!midi || $("dock").hidden) return;
+  const ins = [...midi.inputs.values()].filter((p) => !/pzd/i.test(p.name) && p.state === "connected");
+  const sel = $("dmidi");
+  sel.length = 1;
+  for (const p of ins) sel.add(new Option(p.name, p.name));
+  // One chosen earlier and not plugged in now stays in the list, greyed.
+  if (kb.midiIn && !ins.some((p) => p.name === kb.midiIn)) {
+    const o = new Option(kb.midiIn + " (not connected)", kb.midiIn);
+    o.disabled = true;
+    sel.add(o);
+  }
+  sel.value = kb.midiIn || "";
+  const port = ins.find((p) => p.name === kb.midiIn) || null;
+  if (port === kbIn) return;
+  if (kbIn) {
+    kbIn.onmidimessage = null;
+    for (const id of [...kb.held.keys()]) if (String(id)[0] === "m") noteOff(id);
+    for (const [id, st] of [...ctl.at]) {
+      if (st.sus != null) ctlSend(id, 3, 0);
+      if (st.bend != null && st.bend !== 8192) ctlSend(id, 0, 8192);
+      if (st.mod) ctlSend(id, 1, 0);
+    }
+    ctl.at.clear(); ctl.bend = 8192; ctl.mod = 0; ctl.sus = null;
+  }
+  kbIn = port;
+  if (kbIn) kbIn.onmidimessage = kbInMessage;
+}
 function dockStart() {
   kbLoad();
   $("dock").hidden = false;
@@ -993,6 +1087,7 @@ function dockStart() {
   $("dsplit").addEventListener("click", () => { allOff(); kb.splitOn = !kb.splitOn; kbSave(); dockUpdate(); });
   $("dkeys").addEventListener("click", () => { allOff(); kb.keys = !kb.keys; kbSave(); dockUpdate(); });
   $("dpadsb").addEventListener("click", () => { allOff(); kb.pads = !padsShown(); kbSave(); dockUpdate(); });
+  $("dmidi").addEventListener("change", (e) => { kb.midiIn = e.target.value; kbSave(); kbInPorts(); });
   const oct = (d) => { allOff(); kb.base = Math.max(12, Math.min(96, kb.base + 12 * d)); kbSave(); dockUpdate(); };
   $("doctdn").addEventListener("click", () => oct(-1));
   $("doctup").addEventListener("click", () => oct(1));
@@ -1041,6 +1136,7 @@ function dockStart() {
   document.addEventListener("visibilitychange", () => { if (document.hidden) allOff(); });
   addEventListener("resize", () => { if (!$("kbd").hidden) drawKeys(); });
   dockUpdate();
+  kbInPorts();
 }
 
 // --- Each engine's sounds -------------------------------------------------------
@@ -2755,6 +2851,7 @@ function drawScope() {
 
 function findPorts(access) {
   midi = access;
+  kbInPorts();
   const pick = (ports) => [...ports.values()].find((p) => /pzd/i.test(p.name) && p.state === "connected");
   const inp = pick(access.inputs), out = pick(access.outputs);
   if (inp === input && out === output) return;
