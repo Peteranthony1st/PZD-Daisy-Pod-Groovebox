@@ -56,9 +56,10 @@ clickable encoder.
 from a MIDI keyboard, and making and saving a song. The **[User
 Manual](docs/user-manual.pdf)** then covers every page, with every screen
 exactly as the Groovebox draws it. Both are also on the root of the SD card
-template. Building the case? The **[Enclosure Build
-Guide](docs/enclosure-build-guide.pdf)** covers printing it and putting it
-together. Plugged into a computer, the **[Computer editor](#computer-editor)**
+template. Building the case? Its **[print files](case/)** are here (also on
+[CULTS3D](https://cults3d.com/en/3d-model/gadget/pzd-daisy-pod-groovebox-case)),
+and the **[Enclosure Build Guide](docs/enclosure-build-guide.pdf)** covers
+printing it and putting it together. Plugged into a computer, the **[Computer editor](#computer-editor)**
 shows every setting and the MIDI tracks' grids on a big screen, live.
 
 ## Engines
@@ -463,7 +464,9 @@ quit Chrome (Cmd+Q) and open the editor again.
   pre-makes those). Ships 9 starter Grains sounds in `GRAINS/PRESETS/`, set up to scan
 and play chords, with Airy Piano first.
 - **PZD Daisy Pod Groovebox Case** — the new case made for this
-  project: [PZD Daisy Pod Groovebox case on
+  project: its STL files are in **[case/](case/)** (and
+  `PZD-Groovebox-Case-STL.zip` on each release), and the [PZD Daisy Pod
+  Groovebox case on
   CULTS3D](https://cults3d.com/en/3d-model/gadget/pzd-daisy-pod-groovebox-case).
   More PZD designs, free to print on
   [CULTS3D](https://cults3d.com/en/users/Planet_Zero_Designs_PZD/3d-models)
@@ -1533,7 +1536,8 @@ For a commercial licence, get in touch by opening an issue on
 The third-party parts it's built on — libDaisy, DaisySP, msfa,
 dattorro-verb and the others in `THIRD-PARTY-NOTICES.txt` — keep their
 own licences, which allow commercial use of those parts on their own
-terms. The licence covers the code, not the PZD name.
+terms. The licence covers the code and the case's print files (`case/`),
+not the PZD name.
 
 Releases up to v3.6.7 were binary-only, under the terms in their
 `LICENSE.txt`; from v4.0.0 the source is published with each release,
