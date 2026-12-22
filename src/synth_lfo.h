@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <math.h>
+#include "jp_laws.h"
 
 // One LFO for a whole synth engine, as on the JP-8000's LFO1 (the Supersaw
 // and the Ensemble use it): Triangle, Saw, Square or Sample & Hold, a free
@@ -45,8 +46,15 @@ class SynthLfo
     // and Render() runs every block even with nothing playing.
     void  SetRate01(float v01)
     {
-        rate01_ = Clamp01(v01);
-        rate_hz_ = 0.05f * powf(30.f / 0.05f, rate01_); // 0.05 .. 30 Hz
+        rate01_  = Clamp01(v01);
+        rate_hz_ = jp_law_ ? JpLaws::Value(JpLaws::kLfoHz, rate01_) // 0.05 .. 25 Hz, the JP-8000's
+                           : 0.05f * powf(30.f / 0.05f, rate01_);  // 0.05 .. 30 Hz
+    }
+    // The Supersaw's: Rate on the JP-8000's knob law (jp_laws.h).
+    void  SetJpLaw(bool on)
+    {
+        jp_law_ = on;
+        SetRate01(rate01_);
     }
     float GetRate01() const { return rate01_; }
     float GetRateHz() const { return rate_hz_; }
@@ -149,6 +157,7 @@ class SynthLfo
     Wave     wave_        = Wave::Triangle;
     float    rate01_      = 0.4f;
     float    rate_hz_     = 0.646f; // SetRate01(0.4)'s: 0.05 * 600^0.4
+    bool     jp_law_      = false;
     bool     sync_        = false;
     int      sync_index_  = 2; // 1/16
     float    fade01_      = 0.f;

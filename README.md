@@ -111,7 +111,7 @@ shows every setting and the MIDI tracks' grids on a big screen, live.
   plus a second oscillator (saw, square or triangle), a resonant
   low/high/band-pass filter per voice (12 or 24 dB) with its own
   envelope, an LFO (vibrato, filter, tremolo or a tempo-synced gate),
-  Poly/Mono/Legato with portamento, velocity on level, brightness and
+  Poly/Mono/Legato with portamento and chord glide, velocity on level, brightness and
   attack, and a stereo chorus. 43 factory sounds, from trance leads and
   plucks to future-bass chords and synthwave brass. *Polyphony: 10
   voices (1–16, MIDI page K2).*
@@ -1291,7 +1291,7 @@ ORGN10… The Organ has no LFO pages and doesn't respond to velocity. In
 | AmpEnv | Attack / Sustain | Decay / Release | Knobs → Attack+Decay | Knobs → Sustain+Release |
 | LFO | Rate (a note value when synced) | Fade (0–5 s to full depth) | Cycle wave: Tri/Saw/Square/S&H | Free/Sync |
 | LFODep | Pick Pitch / Filter / Amp | That depth (centre = off) | — | — |
-| Voice | Portamento time | — | Cycle Poly/Mono/Legato | Porta: On/Off |
+| Voice | Glide time, 3 ms–30 s | Glide mode: Time / Rate | Cycle Poly/Mono/Legato | Porta: Off/On/Chord |
 | Chorus | Depth | Rate | — | — |
 | Mix | Output level | Gain (0 to +12 dB into the limiter) | — | — |
 | FX | Reverb send / Delay send | Shared reverb size / delay time | Reverb | Delay |
@@ -1312,9 +1312,24 @@ velocity (80) is louder (the usual MIDI velocity curve), brighter — the
 cutoff opens and the filter envelope sweeps further — and snappier, softer
 is quieter, darker and slower to swell. The **LFO** is one for the whole
 engine, so a synced one stays on the beat with the looper; Pitch has a
-Fade per note. **Mono** plays the last key held and returns to the one
+Fade per note. The **envelopes** and the **LFO's Rate** follow the
+JP-8000's own knob curves: decays and releases from 1 ms to 15 s (a time
+constant), attacks that rise steadily to full as the JP's do, and Rate
+from 0.05 to 25 Hz. **Mono** plays the last key held and returns to the one
 still down when you let go; **Legato** doesn't restart the envelopes on an
 overlapping note; **Portamento** glides over its time in Poly as well.
+The glide takes from 3 ms to 30 s. In **Time** mode every glide takes that
+long; in **Rate** mode it's the time for an octave, so a small step arrives
+quickly and a big leap takes longer. New sounds start in Rate.
+**Chord** glide (Poly) slides one chord into the next: each note of the new
+chord takes a voice of the chord before and glides from it, the voices
+moving as little as they can — C E G to D F A slides each note up a step,
+C E G to E G C holds E and G and slides the C up an octave. Change one
+note while holding the rest and only that note slides: let go of E in C E G
+and play F, and F slides up from E while C and G stay. A note added over a
+chord you're holding, with nothing let go of, plays on its own voice; a
+chord with more notes than the one before slides the extra notes from the
+nearest.
 User saves go in `SUPERSAW/` as SSAW1, SSAW2… The engine starts off; turn
 it on from `Global:SSaw`.
 

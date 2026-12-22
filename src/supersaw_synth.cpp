@@ -2,7 +2,9 @@
 #include "fast_math.h"
 #include "pan_law.h"
 #include "itcm.h"
+#include "jp_laws.h"
 #include <cmath>
+#include <cstdio>
 
 namespace
 {
@@ -207,6 +209,8 @@ void SupersawSynth::Init(float sample_rate)
     SetDetune01(detune01_);
     SetMix01(mix01_);
     lfo_.Init(sample_rate_, kEnvStep);
+    lfo_.SetJpLaw(true);
+    lfo_.SetRate01(0.3132f); // the preset default's 0.65 Hz (lfo_rate01 0.4 on the law before)
 
     chorus_.Init(sample_rate_);
     chorus_depth_smoothed_ = chorus_depth01_;
@@ -260,9 +264,8 @@ void SupersawSynth::StartVoice(Voice& v, int note, uint8_t velocity, bool retrig
     {
         // A sounding mono voice glides on from wherever it is now.
         const float from  = (sounding && voice_mode_ != VoiceMode::Poly) ? v.pitch : last_pitch_;
-        const float steps = (0.001f + porta_time01_ * 2.f) * sample_rate_ / (float)kEnvStep;
         v.pitch           = from;
-        v.glide_step      = (v.pitch_to - from) / steps;
+        v.glide_step      = GlideStep(from, v.pitch_to);
     }
     else
     {
@@ -280,8 +283,8 @@ void SupersawSynth::StartVoice(Voice& v, int note, uint8_t velocity, bool retrig
         v.vel_oct      = vs * (vn - kVelStandard) * kVelCutoffOctaves;
         // Attack: about half as long at full velocity, twice at soft.
         const float att = FastExp2(vs * (kVelStandard - vn) * 2.5f);
-        v.fenv.SetAttackTime(EnvSeconds(adsr_[kFilterEnv][0]) * att);
-        v.aenv.SetAttackTime(EnvSeconds(adsr_[kAmpEnv][0]) * att);
+        v.fenv.SetAttackTime(AttackSeconds(adsr_[kFilterEnv][0]) * att, JpLaws::kDaisyAttackShape);
+        v.aenv.SetAttackTime(AttackSeconds(adsr_[kAmpEnv][0]) * att, JpLaws::kDaisyAttackShape);
         if(!sounding)
         {
             v.fade     = 0.f;
@@ -300,10 +303,12 @@ void SupersawSynth::StartVoice(Voice& v, int note, uint8_t velocity, bool retrig
 void SupersawSynth::NoteOn(uint8_t note, uint8_t velocity)
 {
     __disable_irq();
-    if(voice_mode_ == VoiceMode::Poly)
+    if(voice_mode_ == VoiceMode::Poly && porta_ == Porta::Chord)
+        ChordNoteOn(note, velocity);
+    else if(voice_mode_ == VoiceMode::Poly)
     {
         Voice& v = voices_[FindVoiceForNote(note)];
-        StartVoice(v, note, velocity, true, porta_on_);
+        StartVoice(v, note, velocity, true, porta_ != Porta::Off);
     }
     else
     {
@@ -318,7 +323,7 @@ void SupersawSynth::NoteOn(uint8_t note, uint8_t velocity)
         if(stack_n_ < kStack)
             stack_[stack_n_++] = note;
         const bool retrigger = !(voice_mode_ == VoiceMode::Legato && others);
-        StartVoice(voices_[0], note, velocity, retrigger, porta_on_);
+        StartVoice(voices_[0], note, velocity, retrigger, porta_ != Porta::Off);
     }
     __enable_irq();
 }
@@ -336,6 +341,17 @@ void SupersawSynth::NoteOff(uint8_t note)
                 voices_[i].fenv.ForceRelease();
                 voices_[i].aenv.ForceRelease();
             }
+        // Out of the chord being played: later notes of it can't move it.
+        int w = 0;
+        for(int k = 0; k < chord_n_; k++)
+            if(chord_note_[k] != note)
+            {
+                chord_note_[w]  = chord_note_[k];
+                chord_vel_[w]   = chord_vel_[k];
+                chord_voice_[w] = chord_voice_[k];
+                w++;
+            }
+        chord_n_ = w;
     }
     else
     {
@@ -351,7 +367,7 @@ void SupersawSynth::NoteOff(uint8_t note)
                 // Back to the key still held, as on Roland's mono synths:
                 // Mono restarts the envelopes, Legato carries on.
                 StartVoice(v, stack_[stack_n_ - 1], mono_vel_, voice_mode_ == VoiceMode::Mono,
-                           porta_on_);
+                           porta_ != Porta::Off);
             else
             {
                 v.held_note = -1;
@@ -366,7 +382,9 @@ void SupersawSynth::NoteOff(uint8_t note)
 void SupersawSynth::AllNotesOff()
 {
     __disable_irq();
-    stack_n_ = 0;
+    stack_n_    = 0;
+    chord_n_    = 0;
+    chord_open_ = false;
     for(int i = 0; i < kMaxVoices; i++)
     {
         voices_[i].held_note = -1;
@@ -374,6 +392,249 @@ void SupersawSynth::AllNotesOff()
         voices_[i].aenv.ForceRelease();
     }
     __enable_irq();
+}
+
+// --- Chord glide (Porta::Chord) ------------------------------------------
+
+// A note in Poly with Chord glide. The first note played with no key held
+// starts a chord: the voices of the chord before become where it glides
+// from. A note played while keys are held glides from the notes of the
+// chord let go of meanwhile (release E of C E G and play F: F slides up
+// from E, C and G stay); with none let go of, it is added on a voice of its
+// own. Each note started within kChordWindowSeconds of the first joins it,
+// and the whole lot is matched again (a chord's notes come one at a time,
+// and which voice suits a note can change when the next arrives).
+void SupersawSynth::ChordNoteOn(uint8_t note, uint8_t velocity)
+{
+    bool held = false;
+    for(int i = 0; i < max_voices_; i++)
+        if(voices_[i].held_note != -1)
+            held = true;
+    if(!held || !chord_open_ || clock_ - chord_start_ > (uint32_t)(kChordWindowSeconds * sample_rate_))
+    {
+        from_n_ = 0;
+        for(int i = 0; i < max_voices_; i++)
+            if(voices_[i].in_chord && (!held || voices_[i].held_note == -1))
+            {
+                from_voice_[from_n_] = i;
+                from_pitch_[from_n_] = voices_[i].pitch;
+                from_n_++;
+                // A whole new chord leaves the one before behind; with keys
+                // held, a note let go of and not taken stays one to glide from.
+                if(!held)
+                    voices_[i].in_chord = false;
+            }
+        chord_n_    = 0;
+        chord_open_ = !held || from_n_ > 0;
+        chord_start_ = clock_;
+    }
+
+    for(int k = 0; k < chord_n_; k++)
+        if(chord_note_[k] == note)
+            return; // already sounding in this chord
+    if(!chord_open_ || chord_n_ >= kMaxVoices || chord_n_ >= max_voices_)
+    {
+        // Added over a chord already held: a voice of its own, no glide.
+        Voice& v = voices_[FindVoiceForNote(note)];
+        StartVoice(v, note, velocity, true, false);
+        v.in_chord = true;
+        return;
+    }
+    chord_note_[chord_n_]  = note;
+    chord_vel_[chord_n_]   = velocity;
+    chord_voice_[chord_n_] = -1;
+    chord_n_++;
+    MatchChord();
+}
+
+// A voice for a note with no voice of the chord before to take: a free one
+// (idle first) that neither chord uses, else the oldest such, else any.
+int SupersawSynth::FreeVoiceOutsideChord(const int* taken, int n_taken)
+{
+    int  best = -1, oldest = -1;
+    bool best_idle = false;
+    for(int i = 0; i < max_voices_; i++)
+    {
+        bool skip = false;
+        for(int j = 0; j < from_n_ && !skip; j++)
+            skip = from_voice_[j] == i;
+        for(int j = 0; j < n_taken && !skip; j++)
+            skip = taken[j] == i;
+        if(skip)
+            continue;
+        if(voices_[i].held_note == -1)
+        {
+            const bool idle = !voices_[i].aenv.IsRunning();
+            if(best < 0 || (idle && !best_idle))
+            {
+                best      = i;
+                best_idle = idle;
+            }
+        }
+        if(oldest < 0 || voices_[i].triggered_at < voices_[oldest].triggered_at)
+            oldest = i;
+    }
+    if(best >= 0)
+        return best;
+    return oldest >= 0 ? oldest : 0;
+}
+
+// Pairs the chord's notes with the voices of the chord before so that the
+// voices move as little as they can in all, and of pairings that move as
+// far, the one that keeps the most notes still (C E G to E G C holds E and
+// G and moves the C up an octave, rather than moving all three) -- an
+// assignment problem, solved by the Hungarian method (at most 16 x 16).
+// Then points each voice that changed at its note, gliding from where it
+// is. A note left over takes a voice of its own and slides from the nearest
+// note of the chord before.
+void SupersawSynth::MatchChord()
+{
+    // Square, padded with free pairings: rows notes, columns voices.
+    const int n    = chord_n_ > from_n_ ? chord_n_ : from_n_;
+    auto      cost = [&](int k, int j) -> float {
+        if(k >= chord_n_ || j >= from_n_)
+            return 0.f;
+        float d = (float)chord_note_[k] - from_pitch_[j];
+        d       = d < 0.f ? -d : d;
+        return d + (d > 0.01f ? 0.001f : 0.f); // a note that moves costs a hair more
+    };
+    float u[kMaxVoices + 1] = {}, w[kMaxVoices + 1] = {}, minv[kMaxVoices + 1];
+    int   col_row[kMaxVoices + 1] = {}, way[kMaxVoices + 1];
+    bool  seen[kMaxVoices + 1];
+    for(int r = 1; r <= n; r++)
+    {
+        col_row[0] = r;
+        int c0     = 0;
+        for(int c = 0; c <= n; c++)
+        {
+            minv[c] = 1e30f;
+            seen[c] = false;
+        }
+        do
+        {
+            seen[c0]    = true;
+            const int r0 = col_row[c0];
+            float     delta = 1e30f;
+            int       c1    = 0;
+            for(int c = 1; c <= n; c++)
+                if(!seen[c])
+                {
+                    const float cur = cost(r0 - 1, c - 1) - u[r0] - w[c];
+                    if(cur < minv[c])
+                    {
+                        minv[c] = cur;
+                        way[c]  = c0;
+                    }
+                    if(minv[c] < delta)
+                    {
+                        delta = minv[c];
+                        c1    = c;
+                    }
+                }
+            for(int c = 0; c <= n; c++)
+                if(seen[c])
+                {
+                    u[col_row[c]] += delta;
+                    w[c] -= delta;
+                }
+                else
+                    minv[c] -= delta;
+            c0 = c1;
+        } while(col_row[c0] != 0);
+        do
+        {
+            const int c1 = way[c0];
+            col_row[c0]  = col_row[c1];
+            c0           = c1;
+        } while(c0);
+    }
+    int src[kMaxVoices];
+    for(int k = 0; k < chord_n_; k++)
+        src[k] = -1;
+    for(int c = 1; c <= n; c++)
+        if(col_row[c] >= 1 && col_row[c] - 1 < chord_n_ && c - 1 < from_n_)
+            src[col_row[c] - 1] = c - 1;
+
+    int want[kMaxVoices];
+    int n_want = 0;
+    for(int k = 0; k < chord_n_; k++)
+        if(src[k] >= 0)
+            want[k] = from_voice_[src[k]];
+        else
+            want[k] = -1;
+    for(int k = 0; k < chord_n_; k++)
+    {
+        if(want[k] >= 0)
+            continue;
+        // Keep the voice of its own it already has, if it has one.
+        const int had = chord_voice_[k];
+        bool      own = had >= 0;
+        for(int j = 0; j < from_n_ && own; j++)
+            own = from_voice_[j] != had;
+        for(int m = 0; m < chord_n_ && own; m++)
+            own = m == k || want[m] != had;
+        if(own)
+            want[k] = had;
+        else
+        {
+            n_want = 0;
+            int taken[kMaxVoices];
+            for(int m = 0; m < chord_n_; m++)
+                if(want[m] >= 0)
+                    taken[n_want++] = want[m];
+            want[k] = FreeVoiceOutsideChord(taken, n_want);
+        }
+    }
+
+    // A voice this chord had and no longer wants lets go.
+    for(int k = 0; k < chord_n_; k++)
+    {
+        const int had = chord_voice_[k];
+        if(had < 0)
+            continue;
+        bool kept = false;
+        for(int m = 0; m < chord_n_ && !kept; m++)
+            kept = want[m] == had;
+        if(!kept)
+        {
+            Voice& v    = voices_[had];
+            v.held_note = -1;
+            v.in_chord  = false;
+            v.fenv.ForceRelease();
+            v.aenv.ForceRelease();
+        }
+    }
+
+    for(int k = 0; k < chord_n_; k++)
+    {
+        Voice& v = voices_[want[k]];
+        if(want[k] == chord_voice_[k] && v.held_note == (int)chord_note_[k])
+            continue; // as it was
+        float from;
+        if(src[k] >= 0)
+            from = v.pitch; // where its voice is now
+        else
+        {
+            // From the nearest note of the chord before, if there was one.
+            from = (float)chord_note_[k];
+            float bd = -1.f;
+            for(int j = 0; j < from_n_; j++)
+            {
+                float d = (float)chord_note_[k] - from_pitch_[j];
+                d       = d < 0.f ? -d : d;
+                if(bd < 0.f || d < bd)
+                {
+                    bd   = d;
+                    from = from_pitch_[j];
+                }
+            }
+        }
+        StartVoice(v, chord_note_[k], chord_vel_[k], true, false);
+        v.pitch        = from;
+        v.glide_step   = GlideStep(from, v.pitch_to);
+        v.in_chord     = true;
+        chord_voice_[k] = want[k];
+    }
 }
 
 void SupersawSynth::SetVoiceMode(VoiceMode m)
@@ -493,14 +754,43 @@ void SupersawSynth::SetKeyFollow01(float v01)
 
 float SupersawSynth::EnvSeconds(float v01)
 {
-    return 0.002f * powf(4.f / 0.002f, v01); // 2 ms .. 4 s, as the Ensemble
+    return JpLaws::Value(JpLaws::kEnvTau, v01);
 }
+
+float SupersawSynth::AttackSeconds(float v01)
+{
+    return JpLaws::Value(JpLaws::kEnvTau, v01) * JpLaws::kAttackPerTau;
+}
+
+namespace
+{
+// The laws before the JP's, for sounds saved with them (and older Pods).
+float OldEnvSeconds(float v01)
+{
+    return 0.002f * powf(4.f / 0.002f, v01);
+}
+float OldEnv01(float seconds)
+{
+    const float v = logf(seconds / 0.002f) / logf(4.f / 0.002f);
+    return v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+}
+float OldLfoHz(float v01)
+{
+    return 0.05f * powf(30.f / 0.05f, v01);
+}
+float OldLfo01(float hz)
+{
+    const float v = logf(hz / 0.05f) / logf(30.f / 0.05f);
+    return v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+}
+} // namespace
 
 void SupersawSynth::SetAttack01(int env, float v01)
 {
     adsr_[env][0] = Clamp01(v01);
     for(auto& v : voices_)
-        (env == kFilterEnv ? v.fenv : v.aenv).SetAttackTime(EnvSeconds(adsr_[env][0]));
+        (env == kFilterEnv ? v.fenv : v.aenv)
+            .SetAttackTime(AttackSeconds(adsr_[env][0]), JpLaws::kDaisyAttackShape);
 }
 
 void SupersawSynth::SetDecay01(int env, float v01)
@@ -531,7 +821,42 @@ void SupersawSynth::SetVelSens01(float v01)
 
 void SupersawSynth::SetPortaTime01(float v01)
 {
-    porta_time01_ = Clamp01(v01);
+    // 3 ms x 10000^v: 3 ms, 30 ms, 0.3 s, 3 s, 30 s at each quarter.
+    porta_seconds_ = kPortaMinSeconds * FastExp2(Clamp01(v01) * 13.287712f);
+}
+
+float SupersawSynth::GetPortaTime01() const
+{
+    return Clamp01(log2f(porta_seconds_ / kPortaMinSeconds) * (1.f / 13.287712f));
+}
+
+void SupersawSynth::SetPortaSeconds(float s)
+{
+    porta_seconds_ = s < kPortaMinSeconds ? kPortaMinSeconds : (s > kPortaMaxSeconds ? kPortaMaxSeconds : s);
+}
+
+void SupersawSynth::PortaTimeText(char* out, size_t n) const
+{
+    const char* per = porta_rate_ ? "/oct" : "";
+    if(porta_seconds_ < 0.0995f)
+        snprintf(out, n, "%dms%s", (int)(porta_seconds_ * 1000.f + 0.5f), per);
+    else
+    {
+        const int cs = (int)(porta_seconds_ * 100.f + 0.5f);
+        snprintf(out, n, "%d.%02ds%s", cs / 100, cs % 100, per);
+    }
+}
+
+// The pitch step per kEnvStep samples that glides from `from` to `to`: in
+// the glide time (Time), or at an octave per glide time (Rate).
+float SupersawSynth::GlideStep(float from, float to) const
+{
+    const float steps = porta_seconds_ * sample_rate_ / (float)kEnvStep;
+    if(to == from)
+        return 0.f;
+    if(porta_rate_)
+        return (to >= from ? 12.f : -12.f) / steps;
+    return (to - from) / steps;
 }
 
 void SupersawSynth::SetChorusDepth01(float v01)
@@ -604,6 +929,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
     const float inv_sr        = 1.f / sample_rate_;
     if(size > kMaxBlock)
         size = kMaxBlock;
+    clock_ += (uint32_t)size;
 
     // The LFO runs whether or not anything sounds, so a synced one stays
     // on the beat.
@@ -904,13 +1230,27 @@ void SupersawSynth::ApplyPreset(const SupersawPresetData& p)
     SetKeyFollow01(p.key_follow01);
     for(int e = 0; e < kNumEnvs; e++)
     {
-        SetAttack01(e, p.adsr[e][0]);
-        SetDecay01(e, p.adsr[e][1]);
-        SetSustain01(e, p.adsr[e][2]);
-        SetRelease01(e, p.adsr[e][3]);
+        if(p.adsr_jp[e][0] >= 0.f)
+        {
+            SetAttack01(e, p.adsr_jp[e][0]);
+            SetDecay01(e, p.adsr_jp[e][1]);
+            SetSustain01(e, p.adsr_jp[e][2]);
+            SetRelease01(e, p.adsr_jp[e][3]);
+        }
+        else
+        {
+            // Saved on the law before: the same attack time to full, decay
+            // and release time constants on the JP's knobs.
+            SetAttack01(e, JpLaws::Knob(JpLaws::kEnvTau,
+                                        OldEnvSeconds(p.adsr[e][0]) / JpLaws::kAttackPerTau));
+            SetDecay01(e, JpLaws::Knob(JpLaws::kEnvTau, OldEnvSeconds(p.adsr[e][1])));
+            SetSustain01(e, p.adsr[e][2]);
+            SetRelease01(e, JpLaws::Knob(JpLaws::kEnvTau, OldEnvSeconds(p.adsr[e][3])));
+        }
     }
     SetLfoWave((LfoWave)(p.lfo_wave >= 0 && p.lfo_wave < (int)LfoWave::kCount ? p.lfo_wave : 0));
-    SetLfoRate01(p.lfo_rate01);
+    SetLfoRate01(p.lfo_rate_jp01 >= 0.f ? p.lfo_rate_jp01
+                                        : JpLaws::Knob(JpLaws::kLfoHz, OldLfoHz(p.lfo_rate01)));
     SetLfoSync(p.lfo_sync != 0);
     SetLfoSyncIndex(p.lfo_sync_index);
     SetLfoFade01(p.lfo_fade01);
@@ -918,8 +1258,12 @@ void SupersawSynth::ApplyPreset(const SupersawPresetData& p)
         SetLfoDepth01(d, p.lfo_depth01[d]);
     SetVoiceMode(
         (VoiceMode)(p.voice_mode >= 0 && p.voice_mode < (int)VoiceMode::kCount ? p.voice_mode : 0));
-    SetPortamento(p.porta_on != 0);
-    SetPortaTime01(p.porta_time01);
+    SetPorta((Porta)(p.porta_on >= 0 && p.porta_on < (int)Porta::kCount ? p.porta_on : 1));
+    if(p.porta_seconds >= 0.f)
+        SetPortaSeconds(p.porta_seconds);
+    else
+        SetPortaSeconds(0.001f + Clamp01(p.porta_time01) * 2.f);
+    SetPortaRate(p.porta_rate > 0);
     SetChorusDepth01(p.chorus_depth01);
     SetChorusRate01(p.chorus_rate01);
     SetGain01(p.gain01);
@@ -950,18 +1294,28 @@ SupersawSynth::SupersawPresetData SupersawSynth::CapturePreset() const
     p.fenv_depth01 = fenv_depth01_;
     p.key_follow01 = key_follow01_;
     for(int e = 0; e < kNumEnvs; e++)
+    {
         for(int k = 0; k < 4; k++)
-            p.adsr[e][k] = adsr_[e][k];
+            p.adsr_jp[e][k] = adsr_[e][k];
+        // For an older Pod, on the law before (as near as its 2 ms .. 4 s goes).
+        p.adsr[e][0] = OldEnv01(AttackSeconds(adsr_[e][0]));
+        p.adsr[e][1] = OldEnv01(EnvSeconds(adsr_[e][1]));
+        p.adsr[e][2] = adsr_[e][2];
+        p.adsr[e][3] = OldEnv01(EnvSeconds(adsr_[e][3]));
+    }
     p.lfo_wave       = (int32_t)lfo_.GetWave();
-    p.lfo_rate01     = lfo_.GetRate01();
+    p.lfo_rate_jp01  = lfo_.GetRate01();
+    p.lfo_rate01     = OldLfo01(lfo_.GetRateHz()); // for an older Pod
     p.lfo_sync       = lfo_.GetSync() ? 1 : 0;
     p.lfo_sync_index = lfo_.GetSyncIndex();
     p.lfo_fade01     = lfo_.GetFade01();
     for(int d = 0; d < kNumLfoDests; d++)
         p.lfo_depth01[d] = lfo_.GetDepth01(d);
     p.voice_mode       = (int32_t)voice_mode_;
-    p.porta_on         = porta_on_ ? 1 : 0;
-    p.porta_time01     = porta_time01_;
+    p.porta_on         = (int32_t)porta_;
+    p.porta_time01     = Clamp01((porta_seconds_ - 0.001f) * 0.5f); // for an older Pod
+    p.porta_seconds    = porta_seconds_;
+    p.porta_rate       = porta_rate_ ? 1 : 0;
     p.chorus_depth01   = chorus_depth01_;
     p.chorus_rate01    = chorus_rate01_;
     p.gain01           = gain01_;

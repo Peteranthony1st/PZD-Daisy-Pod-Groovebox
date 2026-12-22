@@ -51,6 +51,7 @@ void GainDb(float gain01, char* out, size_t n)
 const char* const kOsc2Waves[] = {"Saw", "Square", "Tri"};
 const char* const kFilterTypes[] = {"LPF", "HPF", "BPF"};
 const char* const kVoiceModes[]  = {"Poly", "Mono", "Legato"};
+const char* const kPortaModes[]  = {"Off", "On", "Chord"};
 
 } // namespace
 
@@ -238,6 +239,8 @@ void Ui::SupersawApplyKnobs(float k1, float k2, size_t ci)
         case SupersawParamPage::Voice:
             if(PickUpK1(k1))
                 s->SetPortaTime01(k1);
+            if(MovedK2(k2)) // a switch, read directly: left half Time, right half Rate
+                s->SetPortaRate(k2 >= 0.5f);
             break;
         case SupersawParamPage::Chorus:
             if(PickUpK1(k1))
@@ -371,7 +374,9 @@ void Ui::SupersawButton2Short()
         case SupersawParamPage::FltEnv: ssw_fenv_sr_ = true; break; // knobs -> Sustain+Release
         case SupersawParamPage::AmpEnv: ssw_aenv_sr_ = true; break;
         case SupersawParamPage::Lfo: LfoToggleSync(s->Lfo(), KnobContext::SupersawLfo); break;
-        case SupersawParamPage::Voice: s->SetPortamento(!s->GetPortamento()); break;
+        case SupersawParamPage::Voice: // Off, On, Chord
+            s->SetPorta((SupersawSynth::Porta)(((int)s->GetPorta() + 1) % (int)SupersawSynth::Porta::kCount));
+            break;
         case SupersawParamPage::FX: ssw_fx_delay_ = true; break;   // knobs -> Delay
         case SupersawParamPage::MIDI: ssw_midi_vel_ = !ssw_midi_vel_; break;
         default: break;
@@ -667,7 +672,7 @@ void Ui::DrawSupersawScreen()
             const bool flt = supersaw_page_ == SupersawParamPage::FltEnv;
             const int  e   = flt ? E::kFilterEnv : E::kAmpEnv;
             const bool sr  = flt ? ssw_fenv_sr_ : ssw_aenv_sr_;
-            DrawAdsrShape(12, kFooterDividerY - 2, E::EnvSeconds(s->GetAttack01(e)),
+            DrawAdsrShape(12, kFooterDividerY - 2, E::AttackSeconds(s->GetAttack01(e)),
                           E::EnvSeconds(s->GetDecay01(e)), s->GetSustain01(e),
                           E::EnvSeconds(s->GetRelease01(e)));
             if(!sr)
@@ -704,12 +709,13 @@ void Ui::DrawSupersawScreen()
         {
             snprintf(line, sizeof(line), "Mode: %s", kVoiceModes[(int)s->GetVoiceMode()]);
             TomThumbDrawText(disp_, 2, 20, line, true);
-            Secs(0.001f + s->GetPortaTime01() * 2.f, v1, sizeof(v1));
-            snprintf(line, sizeof(line), "Portamento: %s", s->GetPortamento() ? "On" : "Off");
+            s->PortaTimeText(v1, sizeof(v1));
+            snprintf(line, sizeof(line), "Portamento: %s", kPortaModes[(int)s->GetPorta()]);
             TomThumbDrawText(disp_, 2, 32, line, true);
-            DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Glide", v1, "", "");
-            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Cycle mode", "", "",
-                           s->GetPortamento() ? "Porta:On" : "Porta:Off");
+            DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Glide", v1,
+                           s->GetPortaRate() ? "Rate" : "Time", "Mode");
+            snprintf(v2, sizeof(v2), "Porta:%s", kPortaModes[(int)s->GetPorta()]);
+            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Cycle mode", "", "", v2);
             break;
         }
         case SupersawParamPage::Chorus:

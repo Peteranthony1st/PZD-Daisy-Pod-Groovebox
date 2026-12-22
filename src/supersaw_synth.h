@@ -12,7 +12,8 @@
 // the other. Then a per-voice filter (LPF/HPF/BPF, 12 or 24 dB) with its
 // own ADSR, depth and key follow, and an amp ADSR. One LFO for the engine
 // (Tri/Saw/Square/S&H, free or tempo-synced, with a per-voice Fade) moves
-// pitch, filter and amp. Poly, Mono or Mono Legato, with Portamento.
+// pitch, filter and amp. Poly, Mono or Mono Legato, with Portamento
+// (in Poly also Chord glide: chords slide into one another).
 // After the voices: one shared chorus (the Ensemble's), Gain, the soft
 // limiter, Level, Pan and the reverb/delay sends.
 //
@@ -117,7 +118,7 @@ class SupersawSynth
     void  SetKeyFollow01(float v01);
     float GetKeyFollow01() const { return key_follow01_; }
 
-    // --- Envelopes (0..1 knobs, 2 ms .. 4 s like the Ensemble's) -----
+    // --- Envelopes (0..1 knobs on the JP-8000's own law, see jp_laws.h)
     enum Env
     {
         kFilterEnv,
@@ -132,7 +133,11 @@ class SupersawSynth
     float GetDecay01(int env) const { return adsr_[env][1]; }
     float GetSustain01(int env) const { return adsr_[env][2]; }
     float GetRelease01(int env) const { return adsr_[env][3]; }
-    static float EnvSeconds(float v01); // attack, decay and release
+    // Decay and release: the time constant, 1 ms .. 15 s. Attack: the time
+    // to full, as the JP's attack charges towards 1.25 (a steadier rise than
+    // an attack that slows near the top).
+    static float EnvSeconds(float v01);
+    static float AttackSeconds(float v01);
 
     // --- LFO (see synth_lfo.h) ---------------------------------------
     SynthLfo&       Lfo() { return lfo_; }
@@ -171,10 +176,37 @@ class SupersawSynth
     };
     void      SetVoiceMode(VoiceMode m);
     VoiceMode GetVoiceMode() const { return voice_mode_; }
-    void      SetPortamento(bool on) { porta_on_ = on; }
-    bool      GetPortamento() const { return porta_on_; }
-    void      SetPortaTime01(float v01); // 0..2 s, constant time
-    float     GetPortaTime01() const { return porta_time01_; }
+    // Portamento. On: each note glides from the last note played (in Poly a
+    // chord swoops in from it). Chord, in Poly: the notes of a new chord
+    // (those started within kChordWindowSeconds of each other) each take
+    // the voice of the nearest note of the chord before -- the closest
+    // pairs first -- and slide from where it is, as chord glide on
+    // ChoralRoot's FM-1 firmware: C E G to D F A slides each up a step, C E G to
+    // E G C holds E and G and slides the C up an octave. A note added over
+    // a chord already held gets a voice of its own and stays put; one more
+    // than the chord before had slides from the nearest of its notes.
+    // Mono and Legato glide as with On.
+    enum class Porta
+    {
+        Off,
+        On,
+        Chord,
+        kCount
+    };
+    void  SetPorta(Porta p) { porta_ = p; }
+    Porta GetPorta() const { return porta_; }
+    // Glide time, 3 ms to 30 s; the knob is exponential (0.3 s at its
+    // centre). Time: every glide takes it. Rate: it is the time for an
+    // octave, so a step glides quicker than a leap (as the FM-1's default).
+    static constexpr float kPortaMinSeconds = 0.003f, kPortaMaxSeconds = 30.f;
+    void  SetPortaTime01(float v01);
+    float GetPortaTime01() const;
+    void  SetPortaSeconds(float s);
+    float GetPortaSeconds() const { return porta_seconds_; }
+    void  SetPortaRate(bool on) { porta_rate_ = on; }
+    bool  GetPortaRate() const { return porta_rate_; }
+    // "0.60s", or "30ms" under a tenth of a second; Rate adds "/oct".
+    void PortaTimeText(char* out, size_t n) const;
 
     // Velocity amount, 0..1: 0 plays every note alike. At 1 the level
     // follows the usual DLS/MIDI curve (velocity squared: 40 is about 19 dB
@@ -235,7 +267,7 @@ class SupersawSynth
         float   lfo_fade01     = 0.f;
         float   lfo_depth01[kNumLfoDests] = {0.5f, 0.5f, 0.5f};
         int32_t voice_mode     = 0; // VoiceMode
-        int32_t porta_on       = 0;
+        int32_t porta_on       = 0; // Porta (an older Pod reads Chord as On)
         float   porta_time01   = 0.3f;
         float   chorus_depth01 = 0.35f;
         float   chorus_rate01  = 0.3f;
@@ -251,10 +283,25 @@ class SupersawSynth
         int32_t midi_channel = -2;
         int32_t max_voices   = -1; // -1 = not stored
         float   vel_sens01   = 0.5f;
+        // Glide time in seconds; -1 = not stored: porta_time01 is then
+        // 0.001 + 2 x it seconds, as it always was (and still written so).
+        float   porta_seconds = -1.f;
+        int32_t porta_rate    = -1; // -1 = not stored: Time
+        // The envelopes and LFO rate as knobs on the JP law (jp_laws.h);
+        // -1 = not stored: adsr and lfo_rate01 are then on the law before
+        // it (2 ms x 2000^k; 0.05 x 600^k Hz), as they are still written,
+        // and load as the same times and rate.
+        float adsr_jp[kNumEnvs][4] = {{-1.f, -1.f, -1.f, -1.f}, {-1.f, -1.f, -1.f, -1.f}};
+        float lfo_rate_jp01        = -1.f;
     };
     void               ApplyPreset(const SupersawPresetData& p);
     SupersawPresetData CapturePreset() const;
-    SupersawPresetData GetNewPreset() const { return SupersawPresetData{}; }
+    SupersawPresetData GetNewPreset() const
+    {
+        SupersawPresetData p;
+        p.porta_rate = 1; // a new sound glides by Rate
+        return p;
+    }
 
     // Factory sounds: parameter numbers only (no audio), so ours to give
     // away. See supersaw_synth.cpp.
@@ -287,10 +334,15 @@ class SupersawSynth
         int   held_note  = -1; // -1 = free
         int   pitch_note = 60;
         uint32_t triggered_at = 0;
+        bool     in_chord     = false; // a note of the latest chord (Porta::Chord)
     };
 
     int  FindVoiceForNote(uint8_t note);
     void StartVoice(Voice& v, int note, uint8_t velocity, bool retrigger, bool glide);
+    float GlideStep(float from, float to) const;
+    void ChordNoteOn(uint8_t note, uint8_t velocity);
+    void MatchChord();
+    int  FreeVoiceOutsideChord(const int* taken, int n_taken);
     void SetVoiceIncrements(Voice& v, float pitch_semis);
     void UpdateDetuneRatios();
 
@@ -303,6 +355,20 @@ class SupersawSynth
     uint8_t stack_[kStack] = {};
     int     stack_n_       = 0;
     uint8_t mono_vel_      = 100; // the last note's velocity, for going back to a held key
+    // Chord glide (Porta::Chord): the chord being played, the notes started
+    // within kChordWindowSeconds of its first, each with the voice it plays
+    // on; and the chord before, its voices and their pitches as it began.
+    static constexpr float kChordWindowSeconds = 0.04f;
+    uint32_t clock_       = 0; // samples played, for the window
+    uint32_t chord_start_ = 0;
+    bool     chord_open_  = false;
+    int      chord_n_     = 0;
+    uint8_t  chord_note_[kMaxVoices]  = {};
+    uint8_t  chord_vel_[kMaxVoices]   = {};
+    int      chord_voice_[kMaxVoices] = {};
+    int      from_n_                  = 0;
+    int      from_voice_[kMaxVoices]  = {};
+    float    from_pitch_[kMaxVoices]  = {};
 
     float sample_rate_ = 48000.f;
 
@@ -324,14 +390,17 @@ class SupersawSynth
     float      fenv_depth01_ = 0.5f;
     float      key_follow01_ = 0.f;
 
-    float adsr_[kNumEnvs][4] = {{0.f, 0.3f, 1.f, 0.35f}, {0.f, 0.3f, 1.f, 0.35f}};
+    // The JP law's knobs for the preset defaults' 2 ms attack, 20 ms decay
+    // and 29 ms release (adsr = {0, 0.3, 1, 0.35} on the law before).
+    float adsr_[kNumEnvs][4] = {{0.0125f, 0.1258f, 1.f, 0.1699f}, {0.0125f, 0.1258f, 1.f, 0.1699f}};
 
     SynthLfo lfo_;
 
     float     vel_sens01_   = 0.5f;
     VoiceMode voice_mode_   = VoiceMode::Poly;
-    bool      porta_on_     = false;
-    float     porta_time01_ = 0.3f;
+    Porta     porta_        = Porta::Off;
+    float     porta_seconds_ = 0.601f;
+    bool      porta_rate_    = false;
 
     float          pitch_bend_ = 0.f; // semitones
     ModWheelTarget mod_wheel_target_ = ModWheelTarget::Off;

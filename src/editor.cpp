@@ -114,7 +114,7 @@ constexpr Setting kSupersaw[] = {
      SHOW(Pct(s->GetResonance01(), o, n))},
 
     {"FltEnv", "Attack", kLevel, 0, 0, "", 0, GET(s->GetAttack01(S::kFilterEnv)),
-     SET(s->SetAttack01(S::kFilterEnv, v)), SHOW(Secs(S::EnvSeconds(s->GetAttack01(S::kFilterEnv)), o, n))},
+     SET(s->SetAttack01(S::kFilterEnv, v)), SHOW(Secs(S::AttackSeconds(s->GetAttack01(S::kFilterEnv)), o, n))},
     {"FltEnv", "Decay", kLevel, 0, 0, "", 0, GET(s->GetDecay01(S::kFilterEnv)),
      SET(s->SetDecay01(S::kFilterEnv, v)), SHOW(Secs(S::EnvSeconds(s->GetDecay01(S::kFilterEnv)), o, n))},
     {"FltEnv", "Sustain", kLevel, 0, 0, "", 0, GET(s->GetSustain01(S::kFilterEnv)),
@@ -128,7 +128,7 @@ constexpr Setting kSupersaw[] = {
      SHOW(Pct(s->GetKeyFollow01(), o, n))},
 
     {"AmpEnv", "Attack", kLevel, 0, 0, "", 0, GET(s->GetAttack01(S::kAmpEnv)),
-     SET(s->SetAttack01(S::kAmpEnv, v)), SHOW(Secs(S::EnvSeconds(s->GetAttack01(S::kAmpEnv)), o, n))},
+     SET(s->SetAttack01(S::kAmpEnv, v)), SHOW(Secs(S::AttackSeconds(s->GetAttack01(S::kAmpEnv)), o, n))},
     {"AmpEnv", "Decay", kLevel, 0, 0, "", 0, GET(s->GetDecay01(S::kAmpEnv)),
      SET(s->SetDecay01(S::kAmpEnv, v)), SHOW(Secs(S::EnvSeconds(s->GetDecay01(S::kAmpEnv)), o, n))},
     {"AmpEnv", "Sustain", kLevel, 0, 0, "", 0, GET(s->GetSustain01(S::kAmpEnv)),
@@ -156,10 +156,12 @@ constexpr Setting kSupersaw[] = {
 
     {"Voice", "Mode", kChoice, 0, 2, "Poly|Mono|Legato", 0, GET((int)s->GetVoiceMode()),
      SET(s->SetVoiceMode((S::VoiceMode)(int)v)), SHOW(snprintf(o, n, "%s", ""))},
-    {"Voice", "Portamento", kSwitch, 0, 1, "Off|On", 0, GET(s->GetPortamento() ? 1 : 0),
-     SET(s->SetPortamento(v > 0.5f)), SHOW(snprintf(o, n, "%s", ""))},
+    {"Voice", "Portamento", kChoice, 0, 2, "Off|On|Chord", 0, GET((int)s->GetPorta()),
+     SET(s->SetPorta((S::Porta)(int)v)), SHOW(snprintf(o, n, "%s", ""))},
     {"Voice", "Glide", kLevel, 0, 0, "", 0, GET(s->GetPortaTime01()), SET(s->SetPortaTime01(v)),
-     SHOW(Secs(0.001f + s->GetPortaTime01() * 2.f, o, n))},
+     SHOW(s->PortaTimeText(o, n))},
+    {"Voice", "Glide mode", kSwitch, 0, 1, "Time|Rate", 0, GET(s->GetPortaRate() ? 1 : 0),
+     SET(s->SetPortaRate(v > 0.5f)), SHOW(snprintf(o, n, "%s", ""))},
     {"Voice", "Voices", kNumber, 1, S::kMaxVoices, "", 0, GET(s->GetMaxVoices()), SET(s->SetMaxVoices((int)v)),
      SHOW(snprintf(o, n, "%d", s->GetMaxVoices()))},
     {"Voice", "Velocity", kLevel, 0, 0, "", 0, GET(s->GetVelSens01()), SET(s->SetVelSens01(v)),

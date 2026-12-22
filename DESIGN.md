@@ -6020,7 +6020,15 @@ Per voice:
   first then a Butterworth stage), coefficients once per chunk from a
   Padé tan approximation with both stages sharing one division.
 - **Envelopes:** two `Adsr`s per voice at sample rate / 16; the amp
-  ramps linearly across each chunk.
+  ramps linearly across each chunk. The knobs follow the JP-8000's law
+  (`jp_laws.h`: curves through points of its measured responses, as
+  published by the JT-80x0 project from the JP's firmware in the JE-8086
+  emulator): decay and release time constants 1 ms .. 15 s with the JP's
+  own jumps at knob 10 and 117; the attack charges towards 1.25 and stops
+  at 1, as the JP's (DaisySP's shape 0.605), its time to full 1.61 time
+  constants. Presets keep `adsr` on the law before (2 ms x 2000^k) for
+  older firmware and append `adsr_jp`; a sound without it loads as the
+  same times.
 - **Velocity** (`SetVelSens01()`): level on the DLS/MIDI curve
   (1 − s·(1 − v²); at full amount, 40 is 19 dB under 120), the cutoff ±4
   octaves around the JP's standard velocity 80, the filter envelope's
@@ -6035,10 +6043,29 @@ soft limiter, Level, Pan and the sends.
 Triangle, Saw, Square or Sample & Hold, free Rate or a synced note value
 (on the loop's grid while the looper runs), Fade per voice, bipolar
 Pitch, Filter and Amp depths. One for the engine, so voices move together.
+The Supersaw's Rate is on the JP's LFO1 law (0.05 .. 25 Hz, `SetJpLaw()`;
+the Ensemble keeps 0.05 x 600^k Hz); `lfo_rate_jp01` is appended to the
+preset beside the old `lfo_rate01` the same way.
 
 **Voice modes:** Poly, Mono (last-note priority, back to the key still
-held), Legato (no envelope restart on an overlapping note), and a
-constant-time Portamento (in Poly, from the last note played).
+held), Legato (no envelope restart on an overlapping note), and
+Portamento (in Poly, from the last note played) of 3 ms to 30 s on an
+exponential knob (3 ms x 10000^k), either constant-time (Time) or a time
+per octave (Rate; new sounds' default, as on ChoralRoot's FM-1 firmware).
+Presets keep the old porta_time01 (0.001 + 2k s) for older firmware and
+append porta_seconds and porta_rate (-1 = not stored: the old meaning,
+Time), so earlier sounds glide exactly as before. And Chord
+glide in Poly: the notes started within 40 ms of a chord's first are
+matched to the voices of the chord before -- the least total movement in
+semitones, a tie going to the pairing that keeps more notes still -- by the
+Hungarian method (at most 16 x 16, at note-on, re-run as each note of the
+chord arrives), and each voice glides on from where it is with its envelopes
+retriggered from their current level. A note started later while keys
+are held glides from the chord's notes let go of meanwhile (a group of its
+own, matched the same way; a note let go of and not taken stays one to
+glide from); with none let go of, it gets a voice of its own without a glide; notes beyond the old chord's
+count glide from its nearest note. The released voices of the last chord
+are where the next glides from, however long ago it sounded.
 
 Phases run free, as on the JP: no two notes start alike.
 
