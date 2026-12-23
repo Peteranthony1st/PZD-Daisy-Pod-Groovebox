@@ -1676,6 +1676,9 @@ int (*g_loop_bars)() = nullptr;
 void (*g_preview)(int, int, int) = nullptr;
 void (*g_key)(int, int, int, int)  = nullptr;
 void (*g_control)(int, int, int, int) = nullptr;
+#ifdef CPU_AUDIT
+void (*g_audit)(int, int, uint32_t*, int*) = nullptr; // see cpu_audit.cpp
+#endif
 int      g_watch = -1;          // the track the editor shows
 uint32_t g_seen[Seq::kTracks];  // each track's version as last told
 uint32_t g_watch_pos = 0xFFFFFFFF;
@@ -2185,6 +2188,19 @@ void Handle(const uint8_t* m, size_t len)
         return;
     const uint8_t command = m[3];
     g_heard               = g_now;
+#ifdef CPU_AUDIT
+    if(command == 0x62 && len >= 5 && g_audit) // the CPU audit (make CPU_AUDIT=1)
+    {
+        uint32_t out[32];
+        int      n = 0;
+        g_audit(m[4], len >= 6 ? m[5] : 0, out, &n);
+        Begin(0x63);
+        for(int i = 0; i < n; i++)
+            Num21(out[i]);
+        End();
+        return;
+    }
+#endif
     if(command == 0x08) // still here
     {
         Begin(0x09);
@@ -2314,6 +2330,13 @@ void SetKeyboard(void (*key)(int kind, int target, int note, int velocity),
     g_key     = key;
     g_control = control;
 }
+
+#ifdef CPU_AUDIT
+void SetAudit(void (*audit)(int op, int arg, uint32_t* out, int* n))
+{
+    g_audit = audit;
+}
+#endif
 
 void Push(const uint8_t* data, size_t len)
 {

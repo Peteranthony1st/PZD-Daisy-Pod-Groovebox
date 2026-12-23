@@ -439,6 +439,7 @@ struct LooperLayer
     float volume_   = 1.f;
     float volume01_ = 1.f;  // raw 0..1 last passed to SetVolume01(), for save/restore
     float pan_      = 0.5f;
+    float pan_seen_ = -1.f, pan_gain_l_ = 0.f, pan_gain_r_ = 0.f; // Process()'s cache of pan_'s gains
 
     FilterMode filter_mode_      = FilterMode::Off;
     float      filter_cutoff_hz_ = 1200.f;

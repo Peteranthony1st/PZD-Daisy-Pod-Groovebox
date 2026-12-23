@@ -28,6 +28,9 @@
 #include "midi_clock.h"
 #include "usb_device.h"
 #include "editor.h"
+#ifdef CPU_AUDIT
+#include "cpu_audit.h"
+#endif
 
 using namespace daisy;
 
@@ -277,6 +280,25 @@ SampleSynth DSY_DTCM_BSS sample_drum;
 // The engines above (and Dexed's FM lookup tables, see msfa/synth.h's
 // TABLE_MEM) live in DTCMRAM -- see DSY_DTCM_BSS in itcm.h. Startup only
 // zeroes ordinary .bss, so clear that section here, as the very first
+// ITCM filled before any constructor runs: libDaisy's audio path and
+// its DMA handler live there (see the linker script), and a constructor
+// could reach them. A plain word loop, so no library call comes first.
+// .preinit_array runs first in __libc_init_array, after SystemInit.
+// Nothing the reset handler calls before that may be in ITCM: it runs
+// memset and memcpy itself (tools/cpu_audit/check_boot.sh checks).
+extern "C" uint32_t _sitcm_text_w[] __asm__("_sitcm_text");
+extern "C" uint32_t _eitcm_text_w[] __asm__("_eitcm_text");
+extern "C" uint32_t _siitcm_text_w[] __asm__("_siitcm_text");
+static void CopyItcmEarly()
+{
+    const uint32_t* src = _siitcm_text_w;
+    for(uint32_t* d = _sitcm_text_w; d < _eitcm_text_w; d++)
+        *d = *src++;
+    __DSB();
+    __ISB();
+}
+__attribute__((section(".preinit_array"), used)) static void (*const g_itcm_preinit)() = &CopyItcmEarly;
+
 // constructor (priority 101 runs before every default-priority global
 // constructor), so every object there starts exactly as it would in .bss.
 extern "C" uint32_t _sdtcmram_bss, _edtcmram_bss;
@@ -2181,15 +2203,27 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // uses for every loop layer).
     const float bypass_mix_volume = ui.GetBypassMixVolume();
     const float bypass_pan01      = ui.GetBypassPan01();
-    float bypass_pan_l, bypass_pan_r;
-    EqualPowerPan(bypass_pan01, &bypass_pan_l, &bypass_pan_r); // see pan_law.h
+    // Its gains (a sinf and a cosf) only when the pan moves.
+    static float bypass_pan_seen = -1.f, bypass_pan_l = 0.f, bypass_pan_r = 0.f;
+    if(bypass_pan01 != bypass_pan_seen)
+    {
+        EqualPowerPan(bypass_pan01, &bypass_pan_l, &bypass_pan_r); // see pan_law.h
+        bypass_pan_seen = bypass_pan01;
+    }
     const FilterMode mfilt_mode = ui.GetMasterFilterMode();
 
     // Block-rate controls (matches LooperLayer's own per-layer filter
     // curve -- kFilterMinHz/kFilterMaxHz in looper_layer.h -- so the
     // master filter feels consistent with the per-layer ones).
-    float mfilt_cutoff
-        = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, ui.GetMasterFilterCutoff01());
+    // (its powf only when the knob moves)
+    static float mfilt_seen01 = -1.f, mfilt_curve_hz = 0.f;
+    const float  mfilt01      = ui.GetMasterFilterCutoff01();
+    if(mfilt01 != mfilt_seen01)
+    {
+        mfilt_curve_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, mfilt01);
+        mfilt_seen01   = mfilt01;
+    }
+    float mfilt_cutoff = mfilt_curve_hz;
     float nyquist_guard = hw.AudioSampleRate() / 3.f - 1.f;
     mfilt_cutoff = mfilt_cutoff < kFilterMinHz ? kFilterMinHz
                    : mfilt_cutoff > nyquist_guard ? nyquist_guard
@@ -2515,11 +2549,7 @@ static void RunUsbDisk()
 
 int main(void)
 {
-    // Must run before anything DSY_ITCM_TEXT-tagged is ever called --
-    // in practice that's hw.StartAudio(AudioCallback) further down, but
-    // this sits right at the top of main() for the widest possible
-    // safety margin.
-    memcpy(_sitcm_text, _siitcm_text, (size_t)(_eitcm_text - _sitcm_text));
+    // ITCM is already filled: see CopyItcmEarly().
 
     // Flush-to-zero: without this, the FPU can fall back to slow
     // microcoded handling for denormalized floats -- and a feedback
@@ -2746,6 +2776,9 @@ int main(void)
         [](int engine, int note, int velocity) { ui.Preview(engine, note, velocity); });
     memset(g_ed_track_engine, -1, sizeof(g_ed_track_engine));
     Editor::SetKeyboard(&EditorKey, &EditorControl);
+#ifdef CPU_AUDIT
+    Editor::SetAudit(&CpuAudit);
+#endif
     ui.SetSequencer(&sequencer);
     ui.SetArpeggiator(&g_arp);
     ui.SetDuckDetector(&g_duck_detector);
@@ -2898,6 +2931,9 @@ int main(void)
 
         ui.Update(events);
         Editor::Update(System::GetNow());
+#ifdef CPU_AUDIT
+        CpuAuditPoll();
+#endif
 
         hw.DelayMs(1);
     }

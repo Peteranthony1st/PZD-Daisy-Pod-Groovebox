@@ -60,6 +60,36 @@ SECTIONS
 		PROVIDE(__itcm_text_start = _sitcm_text);
 		*(.itcm_text)
 		*(.itcm_text*)
+		/* libDaisy's and the HAL's every-block audio path (its sample
+		 * conversion, the SAI's DMA interrupts and their callbacks), by
+		 * section name so libDaisy itself is unchanged. From QSPI they
+		 * missed the instruction cache every block -- the main loop evicts
+		 * it in between -- at ~270 cycles a 32-byte line: measured, 3.4
+		 * points of CPU (tools/cpu_audit). HAL_DMA_IRQHandler serves the
+		 * knobs' ADC DMA too (4.4% -> 1.8%). Never put a C library
+		 * function here: the reset handler calls memset/memcpy before
+		 * ITCM is filled (see main.cpp's CopyItcmEarly()). */
+		*(.text._ZN5daisy11AudioHandle4Impl16InternalCallbackEPlS2_j)
+		*(.text._ZN5daisy9SaiHandle4Impl16InternalCallbackEj)
+		*(.text.HAL_DMA_IRQHandler)
+		*(.text.DMA1_Stream0_IRQHandler)
+		*(.text.DMA1_Stream1_IRQHandler)
+		*(.text.SAI_DMARxCplt)
+		*(.text.SAI_DMARxHalfCplt)
+		*(.text.SAI_DMATxCplt)
+		*(.text.SAI_DMATxHalfCplt)
+		*(.text.HAL_SAI_RxCpltCallback)
+		*(.text.HAL_SAI_RxHalfCpltCallback)
+		*(.text.HAL_SAI_TxCpltCallback)
+		*(.text.HAL_SAI_TxHalfCpltCallback)
+		*(.text._ZN5daisy11AudioHandle13GetSampleRateEv)
+		*(.text._ZN5daisy9SaiHandle13GetSampleRateEv)
+		*(.text._ZN5daisy9SaiHandle4Impl13GetSampleRateEv)
+		*(.text._ZNK5daisy9SaiHandle9GetConfigEv)
+		*(.text._ZNK5daisy9SaiHandle9GetOffsetEv)
+		*(.text._ZN5daisy9DaisySeed15AudioSampleRateEv)
+		*(.text._ZN5daisy8DaisyPod15AudioSampleRateEv)
+		*(.text._ZN5daisy6System7GetTickEv)
 		. = ALIGN(4);
 		_eitcm_text = .;
 

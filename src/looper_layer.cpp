@@ -387,8 +387,13 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
                           TempoClock&                  tempo,
                           float                        project_speed)
 {
-    float panL, panR;
-    EqualPowerPan(pan_, &panL, &panR); // see pan_law.h
+    // The pan's gains (a sinf and a cosf) only when it moves.
+    if(pan_ != pan_seen_)
+    {
+        EqualPowerPan(pan_, &pan_gain_l_, &pan_gain_r_); // see pan_law.h
+        pan_seen_ = pan_;
+    }
+    const float panL = pan_gain_l_, panR = pan_gain_r_;
 
     // Block-rate setup: everything below that only changes between blocks
     // (knob moves arrive from the UI) is worked out once here instead of

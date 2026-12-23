@@ -7,6 +7,9 @@
 //   midisend listen <port> <seconds>           print what arrives; clock BPM per run
 //   midisend ed <port>                         the editor protocol (src/editor.h):
 //                                              print the settings table, set one back
+//   midisend sx <port> <msg>...                send editor SysEx bodies in hex ("38"),
+//                                              raw MIDI ("r:903C64"), pauses ("w500");
+//                                              prints the editor replies
 //
 // <port> is any part of the port's name ("pzd"). Build: see README.md.
 import CoreMIDI
@@ -193,6 +196,44 @@ case "clock":
         if wait > 0 { usleep(UInt32(wait * 1_000_000)) }
     }
     send(d, [0xFC])
+case "sx":
+    // Each argument one message: editor SysEx bodies in hex, wrapped in
+    // F0 7D 50 5A .. F7 ("38", "2200013064"); "r:" and hex for raw MIDI
+    // ("r:903C64"); "w" and milliseconds for a pause ("w500"). Prints the
+    // editor replies that come back, until 300 ms after the last message.
+    var src: MIDIEndpointRef = 0
+    for i in 0..<MIDIGetNumberOfSources() where name(MIDIGetSource(i)).lowercased().contains(args[2].lowercased()) { src = MIDIGetSource(i) }
+    var cur: [UInt8] = []
+    var inPort = MIDIPortRef()
+    MIDIInputPortCreateWithBlock(client, "in" as CFString, &inPort) { list, _ in
+        var p = list.pointee.packet
+        for _ in 0..<list.pointee.numPackets {
+            let bytes = withUnsafeBytes(of: p.data) { Array($0.prefix(Int(p.length))) }
+            for b in bytes {
+                if b == 0xF0 { cur = [] } else if b == 0xF7 {
+                    if cur.count > 3 && cur[0] == 0x7D { print("< " + cur[3...].map { String(format: "%02X", $0) }.joined()) }
+                    cur = []
+                } else if b < 0x80 { cur.append(b) }
+            }
+            p = MIDIPacketNext(&p).pointee
+        }
+        fflush(stdout)
+    }
+    if src != 0 { MIDIPortConnectSource(inPort, src, nil) }
+    func hex(_ s: Substring) -> [UInt8] {
+        let c = Array(s)
+        guard c.count % 2 == 0 else { print("odd hex: \(s)"); exit(1) }
+        return stride(from: 0, to: c.count, by: 2).map {
+            guard let b = UInt8(String(c[$0...$0 + 1]), radix: 16) else { print("not hex: \(s)"); exit(1) }
+            return b
+        }
+    }
+    for a in args.dropFirst(3) {
+        if a.hasPrefix("w"), let ms = UInt32(a.dropFirst()) { usleep(ms * 1000) }
+        else if a.hasPrefix("r:") { send(d, hex(a.dropFirst(2))) }
+        else { send(d, [0xF0, 0x7D, 0x50, 0x5A] + hex(Substring(a)) + [0xF7]) }
+    }
+    usleep(300_000)
 default:
     print("unknown command")
 }

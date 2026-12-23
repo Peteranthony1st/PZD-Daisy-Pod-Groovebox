@@ -445,6 +445,11 @@ class EnsembleSynth
     float vel_sens01_   = 0.f;
     SynthLfo lfo_;
     bool     lfo_pitch_was_on_ = false; // to put the pitch back when its depth goes to 0
+    // The one filter's LFO: its fade restarts on a note played with no
+    // keys held (one LFO delay for the shared filter, as on a Juno-106),
+    // and its depth glides to the knob (see Process()).
+    float    lfo_filt_fade_     = 1.f;
+    float    lfo_filt_smoothed_ = 0.f;
     // The Organ's per-drawbar peak level (drawbar level x kVoiceGain --
     // the same peak a full-level saw drawbar has), kept with
     // drawbar_levels_.

@@ -245,7 +245,7 @@ class LiveFx
         return samples < 1.f ? 1.f : (samples > m ? m : samples);
     }
 
-    void Start(uint32_t t, uint32_t w)
+    __attribute__((noinline)) void Start(uint32_t t, uint32_t w) // out of line, as Render()
     {
         state_   = kActive;
         t0_      = t;
@@ -326,8 +326,10 @@ class LiveFx
 
     // The effect's output for frame t, from the dry sample (dl, dr).
     // t is the time, w the recording's newest frame (see Process()).
-    // In ITCM: called every sample from the audio callback.
-    DSY_ITCM_TEXT void Render(uint32_t t, uint32_t w, float dl, float dr, float& wl, float& wr)
+    // Out of line, in QSPI: it only runs while an effect plays, and inlined
+    // it took 5 KB of the audio callback's ITCM (where libDaisy's every-block
+    // audio path is now). Measured while latched: ~1.9% of the CPU.
+    __attribute__((noinline)) void Render(uint32_t t, uint32_t w, float dl, float dr, float& wl, float& wr)
     {
         switch(effect_)
         {
@@ -495,7 +497,7 @@ class LiveFx
     // apart, each Feedback quieter. What it echoes fades in and out over
     // 2 ms at the hold's start and end, so no echo clicks on or off. Ends
     // once the last one is past.
-    void AddThrow(uint32_t t, uint32_t w, float& l, float& r)
+    __attribute__((noinline)) void AddThrow(uint32_t t, uint32_t w, float& l, float& r) // as Render()
     {
         const float fade = 0.002f * sr_;
         float       g    = 1.f;

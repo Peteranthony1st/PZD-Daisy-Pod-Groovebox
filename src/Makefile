@@ -1,9 +1,14 @@
 TARGET = main
 
-CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp usb_device.cpp editor.cpp
+CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp fast_memset.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp usb_device.cpp editor.cpp
 # msfa (the real DX7 emulation core, vendored from Synth_Dexed -- see
 # msfa/synth.h's own provenance comment).
 CPP_SOURCES += msfa/exp2.cpp msfa/freqlut.cpp msfa/sin.cpp msfa/fm_op_kernel.cpp msfa/fm_core.cpp msfa/env.cpp msfa/pitchenv.cpp msfa/lfo.cpp msfa/porta.cpp msfa/dx7note.cpp msfa/EngineMsfa.cpp
+# make CPU_AUDIT=1 (see below): its source joins here, before the core
+# Makefile reads the list.
+ifeq ($(CPU_AUDIT),1)
+CPP_SOURCES += cpu_audit.cpp
+endif
 
 LIBDAISY_DIR = libDaisy
 DAISYSP_DIR = DaisySP
@@ -93,6 +98,13 @@ CFLAGS  += -flto
 # profile (DESIGN.md, "Supersaw").
 ifeq ($(SUPERSAW_CPU_TEST),1)
 CFLAGS += -DSUPERSAW_CPU_TEST
+endif
+
+# `make CPU_AUDIT=1`: the CPU and memory audit build (cpu_audit.cpp): the
+# memory timing test and the sampling profiler, driven from the Mac by
+# tools/cpu_audit/ (see its README). Never in a release.
+ifeq ($(CPU_AUDIT),1)
+CFLAGS += -DCPU_AUDIT
 endif
 LDFLAGS += -flto $(OPT)
 

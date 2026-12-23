@@ -146,6 +146,11 @@ int EnsembleSynth::FindVoiceForNote(uint8_t note)
 
 void EnsembleSynth::NoteOn(uint8_t note, uint8_t velocity)
 {
+    bool any_held = false;
+    for(int i = 0; i < max_voices_ && !any_held; i++)
+        any_held = voices_[i].held_note >= 0;
+    if(!any_held)
+        lfo_filt_fade_ = 0.f;
     int    vi = FindVoiceForNote(note);
     Voice& v  = voices_[vi];
 
@@ -687,14 +692,24 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
     const float depth_target = eff_chorus_depth01;
     const float depth_glide  = 1.f / (0.02f * sample_rate_);
 
+    {
+        const float target = lfo_filt * lfo_filt_fade_;
+        const float glide  = (float)size / (0.02f * sample_rate_);
+        const float d      = target - lfo_filt_smoothed_;
+        lfo_filt_smoothed_ = d > -1e-5f && d < 1e-5f ? target : lfo_filt_smoothed_ + d * glide;
+        const float f      = lfo_filt_fade_ + lfo_.FadeStep() * (float)lfo_steps;
+        lfo_filt_fade_     = f > 1.f ? 1.f : f;
+    }
     // Block-rate filter cutoff/res -- same curve/guard every other
     // engine's own bus filter uses.
     if(filter_mode_ != FilterMode::Off)
     {
         float cutoff_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, eff_filter_cutoff01);
-        // The LFO's Filter depth: up to 4 octaves either way.
-        if(lfo_filt != 0.f)
-            cutoff_hz *= FastExp2(lfo_at[0] * lfo_filt * 4.f);
+        // The LFO's Filter depth: up to 4 octaves either way, with the
+        // fade. The depth glides over ~20 ms: the cutoff is set once a
+        // block, so a knob step at the LFO's peak would jump it -- a pop.
+        if(lfo_filt_smoothed_ != 0.f)
+            cutoff_hz *= FastExp2(lfo_at[0] * lfo_filt_smoothed_ * 4.f);
         float nyquist_guard = sample_rate_ / 3.f - 1.f;
         cutoff_hz = cutoff_hz < kFilterMinHz ? kFilterMinHz
                     : cutoff_hz > nyquist_guard ? nyquist_guard

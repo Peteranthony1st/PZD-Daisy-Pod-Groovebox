@@ -83,17 +83,34 @@ class Bus
         r_.Init();
     }
 
+    // Every block. The time and tone (a powf, and an expf) are worked out
+    // only when what they come from changes.
     void Configure(const Settings& s, float bpm, float sample_rate)
     {
-        float samples = TimeMs(s.time01, s.sync, bpm) * 0.001f * sample_rate;
-        samples = samples < 1.f ? 1.f
-                  : samples > (float)kMaxSamples - 1.f ? (float)kMaxSamples - 1.f
-                                                        : samples;
-        l_.SetDelay(samples);
-        r_.SetDelay(samples);
+        if(!have_time_ || s.time01 != cfg_time01_ || s.sync != cfg_sync_ || bpm != cfg_bpm_
+           || sample_rate != cfg_sr_)
+        {
+            float samples = TimeMs(s.time01, s.sync, bpm) * 0.001f * sample_rate;
+            samples       = samples < 1.f ? 1.f
+                            : samples > (float)kMaxSamples - 1.f ? (float)kMaxSamples - 1.f
+                                                                  : samples;
+            delay_samples_ = samples;
+            cfg_time01_    = s.time01;
+            cfg_sync_      = s.sync;
+            cfg_bpm_       = bpm;
+            cfg_sr_        = sample_rate;
+            have_time_     = true;
+        }
+        l_.SetDelay(delay_samples_);
+        r_.SetDelay(delay_samples_);
         float fb = s.feedback01 < 0.f ? 0.f : s.feedback01 > 1.f ? 1.f : s.feedback01;
         feedback_ = fb * kMaxFeedback;
         pingpong_ = s.pingpong01 < 0.f ? 0.f : s.pingpong01 > 1.f ? 1.f : s.pingpong01;
+        if(have_tone_ && s.tone01 == cfg_tone01_ && sample_rate == cfg_tone_sr_)
+            return;
+        cfg_tone01_  = s.tone01;
+        cfg_tone_sr_ = sample_rate;
+        have_tone_   = true;
         if(s.tone01 < 0.005f)
             tone_coef_ = 1.f; // filter fully open -- repeats untouched
         else
@@ -131,5 +148,11 @@ class Bus
     float pingpong_;
     float tone_coef_;
     float lp_l_, lp_r_;
+    // What Configure() last worked the time and tone out from (Init()
+    // clears the flags, so the first Configure() always does).
+    bool  have_time_, have_tone_;
+    bool  cfg_sync_;
+    float cfg_time01_, cfg_bpm_, cfg_sr_, delay_samples_;
+    float cfg_tone01_, cfg_tone_sr_;
 };
 } // namespace SharedDelay

@@ -21,5 +21,7 @@ Examples, with the Groovebox connected (`pzd` matches "PZD Groovebox"):
     ./midisend scale pzd 1                 # a C major scale on channel 1
     ./midisend listen pzd 10               # what it sends for 10 s
     ./midisend ed pzd                      # the editor's settings table, a set, then 10 s of Pod changes
+    ./midisend sx pzd 38                   # an editor message (here: restart as the USB drive)
+    ./midisend sx pzd r:903C64 w500 r:803C00   # raw MIDI: middle C for half a second
     ./caplay pzd 30 440 0.25 &             # a tone into it (Bypass on to hear it)
     ./carec pzd 20 out.raw                 # 20 s of its mix, float32 stereo

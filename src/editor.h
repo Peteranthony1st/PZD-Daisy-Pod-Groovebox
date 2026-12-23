@@ -141,6 +141,11 @@ void InitTracks(MidiSequencer* seq, int (*loop_bars)(),
 void SetKeyboard(void (*key)(int kind, int target, int note, int velocity),
                  void (*control)(int kind, int target, int what, int value));
 // One SysEx message's body (no F0, no F7).
+#ifdef CPU_AUDIT
+// The CPU audit build only (make CPU_AUDIT=1): editor message 62 -> 63,
+// see cpu_audit.cpp.
+void SetAudit(void (*audit)(int op, int arg, uint32_t* out, int* n));
+#endif
 void Push(const uint8_t* data, size_t len);
 void Update(uint32_t now_ms);
 } // namespace Editor
