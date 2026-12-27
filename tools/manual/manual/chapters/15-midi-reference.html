@@ -3,8 +3,7 @@
 <h2>Global:MIDI</h2>
 <div class="side">
   <figure><pre class="shot" id="g-midi">wait 2000
-hold enc 1200
-turn 19</pre></figure>
+@global Midi</pre></figure>
   <div>
   <p>Every engine's MIDI channel in one place, one column each: GR, DXA, DXB, ENS, ORG, SSW, SMV and SMD, each with its on/off dot and channel. K1 picks an engine and K2 sets its channel, Omni or 1–16: the same setting as the engine's own MIDI page. Hold B2 to save every channel as its power-on default; tap B2 for MIDI Learn (below).</p>
   <p>While DXD-B is locked to DXD-A it shows <code>=A</code>; giving it a different channel here unlocks it.</p>
@@ -14,8 +13,7 @@ turn 19</pre></figure>
 <h2>MIDI clock</h2>
 <div class="side">
   <figure><pre class="shot" id="g-tempo-ext">wait 2000
-hold enc 1200
-turn 4
+@global Tempo
 tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
   <div>
   <p>Tap B2 on <code>Global:Tempo</code> to switch the <strong>Clock</strong> between <strong>Int</strong>, its own tempo, and <strong>Ext</strong>, following the MIDI clock that comes into MIDI In, or over USB, from a DAW, another groovebox or a drum machine. The footer shows which beside B2's square, and the top right of the page names it. It's saved straight away; a new card starts on Int, which ignores incoming clock.</p>
@@ -67,8 +65,7 @@ tap b2</pre><figcaption>Clock on Ext, nothing sending yet</figcaption></figure>
 <h2>MIDI Learn</h2>
 <div class="side">
   <figure><pre class="shot" id="g-midi-learn">wait 2000
-hold enc 1200
-turn 19
+@global Midi
 tap b2</pre><figcaption>Learn on, nothing mapped yet</figcaption></figure>
   <div>
   <ol>

@@ -274,7 +274,7 @@ class LiveFx
             default: slice_ = Clamp(beat * 0.5f); break;
         }
         pos_     = 0.f;
-        gain_    = 1.f;
+        gain_    = effect_ == kGate ? 0.f : 1.f; // Gate's first chop ramps up
         drop_return_ = false;
         rate_    = 1.f;
         read_    = (double)w;
@@ -422,7 +422,10 @@ class LiveFx
             {
                 // Back and forth over a 1/16 behind now, 1..8 times a second.
                 const float hz  = 1.f + 7.f * param_;
-                const float ph  = (float)(t - t0_) / sr_ * hz;
+                const float ph  = pos_; // a running phase, so K2 can turn while it plays
+                pos_ += hz / sr_;
+                if(pos_ >= 1.f)
+                    pos_ -= 1.f;
                 const float amp = Clamp(spb_ * 0.25f);
                 const float lag = 1.f + amp * 0.5f * (1.f - cosf(6.2831853f * ph));
                 ReadAt((double)w - lag, wl, wr);
@@ -481,8 +484,12 @@ class LiveFx
                     g = 1.f - (ph - half) / ramp;
                 else
                     g = 0.f;
-                wl = dl * g;
-                wr = dr * g;
+                // A new Rate can land anywhere in a chop: never faster than
+                // the ramps (and a hair, so they aren't held up).
+                const float most = 1.01f / ramp;
+                gain_ = g > gain_ + most ? gain_ + most : (g < gain_ - most ? gain_ - most : g);
+                wl    = dl * gain_;
+                wr    = dr * gain_;
                 break;
             }
             case kThrow:

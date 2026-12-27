@@ -4,6 +4,7 @@
 #include "daisysp.h"
 #include "fast_chorus.h"
 #include "synth_lfo.h"
+#include "gain_ramp.h"
 
 // A JP-8000-style Super Saw synth (see DESIGN.md, "Supersaw"). Per voice:
 // OSC1 is seven saws detuned by the JP's own table and knob curve, mixed
@@ -385,8 +386,16 @@ class SupersawSynth
 
     FilterType filter_type_  = FilterType::LowPass;
     bool       filter_24db_  = true;
+    // A change of type or slope fades over ~10 ms: what it's fading from
+    // and to, and how many samples are left after this block (0 at rest).
+    void       FadeType(size_t size);
+    FilterType fade_from_ = FilterType::LowPass, fade_to_ = FilterType::LowPass;
+    bool       fade_from_24db_ = true, fade_to_24db_ = true;
+    int        fade_left_  = 0;
+    float      cutoff_now_ = -1.f; // gliding to the cutoff after a jump (-1: silent, start there)
     float      cutoff01_     = 0.85f;
     float      res01_        = 0.1f;
+    float      res_seen01_   = -1.f, k_res_ = 2.f; // its damping, see Process()
     float      fenv_depth01_ = 0.5f;
     float      key_follow01_ = 0.f;
 
@@ -410,6 +419,10 @@ class SupersawSynth
     float           chorus_depth01_        = 0.35f;
     float           chorus_depth_smoothed_ = 0.35f;
     float           chorus_rate01_         = 0.3f;
+
+    // The gain into the limiter, and Level x Pan after it, gliding (see
+    // gain_ramp.h).
+    OutputRamps ramps_;
 
     float gain01_ = 0.f, gain_ = 1.f;
     float output_level01_ = 0.7f, output_level_ = 1.f;

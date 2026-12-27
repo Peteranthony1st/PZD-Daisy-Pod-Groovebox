@@ -183,6 +183,8 @@ void DattorroReverb::Init(float /*sample_rate*/, DattorroReverbStorage& storage)
     // initializers, so derived fields like decay_diffusion2_amount_ come
     // out consistent with SetDecay01()'s own clamp logic.
     SetPreDelay01(0.1f);
+    pre_now_ = pre_target_;
+    SetTapDelay(pre_delay_, kTapMain, (uint16_t)pre_target_);
     SetPreFilter01(0.85f);
     SetInputDiffusion1_01(0.75f);
     SetInputDiffusion2_01(0.625f);
@@ -191,15 +193,23 @@ void DattorroReverb::Init(float /*sample_rate*/, DattorroReverbStorage& storage)
     SetDamping01(0.05f); // -> damping_amount_ = 0.95, matching the original's default
 }
 
+// Decay diffusion 2 follows Decay, within limits.
+static float DecayDiffusion2(float decay)
+{
+    const float d = decay + 0.15f;
+    return d < 0.25f ? 0.25f : (d > 0.50f ? 0.50f : d);
+}
+
 void DattorroReverb::SetDecay01(float v01)
 {
-    decay_amount_ = v01;
-    float dd2     = v01 + 0.15f;
-    if(dd2 < 0.25f)
-        dd2 = 0.25f;
-    if(dd2 > 0.50f)
-        dd2 = 0.50f;
-    decay_diffusion2_amount_ = dd2;
+    decay_amount_.Snap(v01);
+    decay_diffusion2_amount_.Snap(DecayDiffusion2(v01));
+}
+
+void DattorroReverb::GlideDecay01(float v01)
+{
+    decay_amount_.Begin(v01);
+    decay_diffusion2_amount_.Begin(DecayDiffusion2(v01));
 }
 
 void DattorroReverb::SetDamping01(float v01)
@@ -210,8 +220,7 @@ void DattorroReverb::SetDamping01(float v01)
 
 void DattorroReverb::SetPreDelay01(float v01)
 {
-    uint16_t delay = (uint16_t)(v01 * (float)kMaxPreDelaySamples);
-    SetTapDelay(pre_delay_, kTapMain, delay);
+    pre_target_ = (float)(uint16_t)(v01 * (float)kMaxPreDelaySamples);
 }
 
 void DattorroReverb::SetPreFilter01(float v01)
@@ -254,7 +263,23 @@ void DattorroReverb::Process(float in1, float in2, float* out1, float* out2)
     float mod = (t_ & 0x8000u) == 0 ? (float)t_ * (1.f / 2048.f)
                                     : (float)(65536u - t_) * (1.f / 2048.f);
 
-    float x = ProcessDelay(pre_delay_, t_, in);
+    float x;
+    if(pre_now_ == pre_target_)
+        x = ProcessDelay(pre_delay_, t_, in);
+    else
+    {
+        // On its way to a new setting: half a sample per sample, read
+        // between samples, so turning it bends the reverb instead of
+        // clicking.
+        const float left = pre_target_ - pre_now_;
+        pre_now_ += left > 0.5f ? 0.5f : left < -0.5f ? -0.5f : left;
+        const uint16_t whole = (uint16_t)pre_now_;
+        SetTapDelay(pre_delay_, kTapMain, whole);
+        const float a = ProcessDelay(pre_delay_, t_, in);
+        const float b = pre_delay_.buf_[(uint16_t)(t_ + pre_delay_.read_offset_[kTapMain] - 1)
+                                        & pre_delay_.mask_];
+        x = a + (b - a) * (pre_now_ - (float)whole);
+    }
     x       = ProcessLowPass(pre_filter_state_, pre_filter_amount_, x);
 
     x = ProcessAllPass(in_diffusion_[0], t_, input_diffusion1_amount_, x);
@@ -262,16 +287,18 @@ void DattorroReverb::Process(float in1, float in2, float* out1, float* out2)
     x = ProcessAllPass(in_diffusion_[2], t_, input_diffusion2_amount_, x);
     x = ProcessAllPass(in_diffusion_[3], t_, input_diffusion2_amount_, x);
 
+    const float decay = decay_amount_.Next();
+    const float dd2   = decay_diffusion2_amount_.Next();
     for(int i = 0; i < 2; i++)
     {
         int   other = 1 - i;
-        float x1    = x + ReadDelay(post_damping_[other], kTapMain, t_) * decay_amount_;
+        float x1    = x + ReadDelay(post_damping_[other], kTapMain, t_) * decay;
         x1          = ProcessAllPassMod(decay_diffusion1_[i], t_, -decay_diffusion1_amount_, x1,
                                              mod);
         x1          = ProcessDelay(pre_damping_[i], t_, x1);
         x1          = ProcessLowPass(damping_state_[i], damping_amount_, x1);
-        x1 *= decay_amount_;
-        x1 = ProcessAllPass(decay_diffusion2_[i], t_, decay_diffusion2_amount_, x1);
+        x1 *= decay;
+        x1 = ProcessAllPass(decay_diffusion2_[i], t_, dd2, x1);
         WriteDelay(post_damping_[i], t_, x1);
     }
 

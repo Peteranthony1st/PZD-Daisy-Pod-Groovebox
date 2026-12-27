@@ -6,6 +6,10 @@
 //   62 01 secs     start the profiler for secs seconds
 //   62 02          the profiler's state: samples taken, target, file written
 //   62 03          the CPU meter: average and peak load x 10000
+//   62 04          each stage's average and peak (profiler.h) x 10000
+//   62 05 a*4+l    looper track l (0-3): a 0 only its state, 1 B1, 2 B1 held,
+//                  3 Freeze on, 4 Freeze off, 5 cleared; answers its state
+//   62 06          exports the loops (WAV, as B1 on Global:Export): 1 if it worked
 //
 // The profiler: TIM7 at kProfHz, above the audio interrupt, records the
 // interrupted PC and xPSR (its IPSR says which interrupt, 0 = main loop)
@@ -17,9 +21,16 @@
 #include "itcm.h"
 #include "fatfs.h"
 #include "cpu_audit.h"
+#include "profiler.h"
+#include "looper_layer.h"
+#include "tempo_clock.h"
+#include "ui.h"
 
 extern float g_cpu_avg_load;
 extern float g_cpu_peak_load;
+extern LooperLayer layers[];
+extern TempoClock  tempo;
+extern Ui          ui;
 
 namespace
 {
@@ -271,6 +282,35 @@ void CpuAudit(int op, int arg, uint32_t* out, int* n)
             out[1] = (uint32_t)(g_cpu_peak_load * 10000.f);
             *n     = 2;
             break;
+        case 4:
+            for(int s = 0; s < Prof::kNumStages; s++)
+            {
+                out[s * 2]     = (uint32_t)(Prof::g_avg[s] * 10000.f);
+                out[s * 2 + 1] = (uint32_t)(Prof::g_peak[s] * 10000.f);
+            }
+            *n = Prof::kNumStages * 2;
+            break;
+        case 5:
+        {
+            LooperLayer& l = layers[arg & 3];
+            switch(arg >> 2)
+            {
+                case 1: l.OnRecordButtonPressed(tempo); break;
+                case 2: l.OnRecordButtonLongPress(tempo); break;
+                case 3: l.SetFreezeActive(true); break;
+                case 4: l.SetFreezeActive(false); break;
+                case 5: l.Clear(); break;
+                default: break;
+            }
+            out[0] = (uint32_t)l.GetState();
+            *n     = 1;
+            break;
+        }
+        case 6:
+            ui.TriggerExport();
+            out[0] = ui.export_status_[0] == 'E' ? 1 : 0; // "Exported WAV" or "Fail:..."
+            *n     = 1;
+            break;
         default: break;
     }
 }
@@ -280,7 +320,7 @@ void CpuAuditPoll()
     if(!g_prof_done || g_prof_written)
         return;
     static FIL            file; // not DTCM: the card's DMA reads through it
-    static uint8_t        chunk[4096] __attribute__((aligned(32)));
+    static uint8_t        chunk[2048] __attribute__((aligned(32)));
     UINT                  bw;
     static int run = 0;
     char       name[16] = "PROF0.BIN";

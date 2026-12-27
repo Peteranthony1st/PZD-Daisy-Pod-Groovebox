@@ -1,4 +1,5 @@
 #include "dexed_synth.h"
+#include "output_stage.h"
 #include "fast_math.h"
 #include "pan_law.h"
 #include "svf_setup.h"
@@ -225,7 +226,7 @@ void DexedBus::SetFoldAmount01(float v01)
     fold_amount01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01);
     // amount01=0 -> gain=1.0, but Process() skips the fold altogether
     // at 0%: Wavefolder at gain 1.0 still folds anything past +/-1.
-    fold_.SetGain(1.f + fold_amount01_ * (kFoldMaxGain - 1.f));
+    fold_gain_ = 1.f + fold_amount01_ * (kFoldMaxGain - 1.f);
 }
 
 void DexedBus::SetFoldTrim01(float v01)
@@ -555,23 +556,31 @@ bool DexedSynth::Render(size_t size, float* out_l, float* out_r)
         for(int vi = 0; vi < kVoiceSlots && !any_voice; vi++)
             any_voice = voices_[vi].held_note != -1 || !VoiceIsIdle(vi);
         if(!any_voice)
+        {
+            ramp_l_.Snap(engine_level_ * bal_l_);
+            ramp_r_.Snap(engine_level_ * bal_r_);
             return false;
+        }
     }
 
     // stage_f_ is in Q24 units (see RenderQuantum()); both fixed scales
     // and this engine's Level and Pan in one multiply per channel.
-    const float gl = kQ24Scale * kHeadroomScale * engine_level_ * bal_l_;
-    const float gr = kQ24Scale * kHeadroomScale * engine_level_ * bal_r_;
+    constexpr float kScale = kQ24Scale * kHeadroomScale;
+    GainRamp        gl = ramp_l_, gr = ramp_r_;
+    gl.Begin(engine_level_ * bal_l_);
+    gr.Begin(engine_level_ * bal_r_);
     for(size_t i = 0; i < size; i++)
     {
         if(stage_pos_ >= kMsfaBlock)
             RenderQuantum();
 
-        float s = stage_f_[stage_pos_];
+        const float s = stage_f_[stage_pos_] * kScale;
         stage_pos_++;
-        out_l[i] += s * gl;
-        out_r[i] += s * gr;
+        out_l[i] += s * gl.Next();
+        out_r[i] += s * gr.Next();
     }
+    ramp_l_ = gl;
+    ramp_r_ = gr;
     return true;
 }
 
@@ -598,12 +607,24 @@ void DexedBus::Init(float sample_rate)
     sample_rate_ = sample_rate;
     filter_l_.Init(sample_rate_);
     filter_r_.Init(sample_rate_);
-    fold_.Init();
     SetOutputLevel01(output_level01_);
     SetPan01(pan01_);
     SetFoldAmount01(fold_amount01_);
     SetFoldTrim01(fold_trim01_);
     SetGain01(gain01_);
+}
+
+// daisysp::Wavefolder's maths (Nick Donaldson, MIT) over a block: past
+// +-1 the signal folds back.
+static inline void FoldBlock(float* x, size_t n, float gain)
+{
+    for(size_t i = 0; i < n; i++)
+    {
+        const float in   = x[i] * gain;
+        const float ft   = floorf((in + 1.f) * 0.5f);
+        const float y    = in - 2.f * ft;
+        x[i]             = ((int)ft & 1) ? -y : y;
+    }
 }
 
 DSY_ITCM_TEXT
@@ -628,14 +649,17 @@ void DexedBus::Process(size_t size, float* l, float* r, bool mono, bool active,
             pre_limiter_level_ = 0.f;
         if(pre_limiter_clip_hold_ > 0.f)
             pre_limiter_clip_hold_ -= inv_sr * (float)size;
+        ramps_.Snap(fold_trim_ * gain_, output_level_ * pan_l_gain_, output_level_ * pan_r_gain_);
+        filter_fade_.Snap(filter_mode_, filter_l_, filter_r_);
+        cutoff_curve_.Snap();
         return;
     }
-    float block_peak = 0.f;
     // Block-rate filter cutoff/res -- same curve/guard every other
     // engine's own bus filter uses (see GranularEngine::Process()).
-    if(filter_mode_ != FilterMode::Off)
+    const bool filtering = filter_fade_.Begin(filter_mode_, size, filter_l_, filter_r_);
+    if(filtering)
     {
-        float cutoff_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, filter_cutoff01_);
+        float cutoff_hz = cutoff_curve_.Hz(filter_cutoff01_, kFilterMinHz, kFilterMaxHz);
         float nyquist_guard = sample_rate_ / 3.f - 1.f;
         cutoff_hz = cutoff_hz < kFilterMinHz ? kFilterMinHz
                     : cutoff_hz > nyquist_guard ? nyquist_guard
@@ -645,110 +669,43 @@ void DexedBus::Process(size_t size, float* l, float* r, bool mono, bool active,
         filter_r_.SetFreq(cutoff_hz);
         filter_r_.SetRes(filter_res01_ * 0.9f);
     }
+    else
+        cutoff_curve_.Snap();
 
     if(last_mono_ && !mono)
         filter_r_ = filter_l_;
     last_mono_ = mono;
 
-    const float send       = reverb_send01_;
-    const float delay_send = delay_send01_;
-    const bool  fold_on    = fold_amount01_ > 0.f;
-    const float drive      = fold_trim_ * gain_;
-    for(size_t i = 0; i < size; i++)
+    // Mono path: both engines centred, so r[] is a copy of l[] -- one
+    // filter and one fold, exactly the old single-engine chain.
+    // The bus filter comes before the soft limiter, so a resonant peak
+    // still gets caught by it.
+    if(filtering)
     {
-        float sl = l[i];
-        // Mono path: both engines centred, so r[] is a copy of l[] --
-        // one filter and one fold, exactly the old single-engine chain.
-        float sr = mono ? sl : r[i];
-
-        // Post-mix bus filter, same shape/position as GranularEngine's
-        // own (before the soft limiter, so a resonant peak still gets
-        // caught by it).
-        if(filter_mode_ != FilterMode::Off)
-        {
-            filter_l_.Process(sl);
-            if(!mono)
-                filter_r_.Process(sr);
-            switch(filter_mode_)
-            {
-                case FilterMode::LowPass:
-                    sl = filter_l_.Low();
-                    sr = mono ? sl : filter_r_.Low();
-                    break;
-                case FilterMode::HighPass:
-                    sl = filter_l_.High();
-                    sr = mono ? sl : filter_r_.High();
-                    break;
-                case FilterMode::BandPass:
-                    sl = filter_l_.Band();
-                    sr = mono ? sl : filter_r_.Band();
-                    break;
-                default: break;
-            }
-        }
-
-        // Wavefolder -- after the bus filter, before the pre-limiter
-        // tap just below, so IsLimiting()/GetPreLimiterLevel01() read
-        // the post-fold signal. Skipped entirely at Fold 0%: gain 1.0 is
-        // only unity for |s| < 1 -- past that the Wavefolder folds the
-        // peak back down, so a loud chord got folded (a buzzy crackle
-        // the clip meter, reading after the fold, never showed) instead
-        // of reaching the FastTanh limiter below as intended.
-        if(fold_on)
-        {
-            sl = fold_.Process(sl);
-            sr = mono ? sl : fold_.Process(sr);
-        }
-        sl *= drive;
-        sr *= drive;
-
-        // See IsLimiting()'s/GetPreLimiterLevel01()'s own comments --
-        // both read the PRE-limiter value specifically, since FastTanh()
-        // below bounds its own output to (-1,1) no matter how hard
-        // this is driving it, so either check on the result could
-        // never usefully fire. Same instant-attack/slow-release peak
-        // shape main.cpp's own meters use (see UpdateLevelMeter()).
-        float pre_mag = fabsf(sl) > fabsf(sr) ? fabsf(sl) : fabsf(sr);
-        if(pre_mag > pre_limiter_level_)
-            pre_limiter_level_ = pre_mag;
-        else
-            pre_limiter_level_ -= pre_limiter_level_ * meter_release;
-        if(pre_mag >= kPreLimiterClipThreshold)
-            pre_limiter_clip_hold_ = kClipHoldSeconds;
-        else if(pre_limiter_clip_hold_ > 0.f)
-            pre_limiter_clip_hold_ -= inv_sr;
-
-        // Soft limiter, on top of kHeadroomScale's own real-measured
-        // correction -- catches genuinely rare peaks (bigger chords,
-        // unusual phase alignment, or a resonant filter peak) so those
-        // compress gracefully instead of hard-clipping. FastTanh() is
-        // near-transparent for normal signal levels (FastTanh(0.5)
-        // attenuates only ~8%) and only compresses hard once a peak
-        // actually approaches/exceeds unity.
-        sl = FastTanh(sl) * output_level_;
-        sr = mono ? sl : FastTanh(sr) * output_level_;
-        // Pan applied last, same position GranularEngine's own Process()
-        // uses (post-limiter/output-level, feeding both the dry output
-        // and the sends).
-        sl *= pan_l_gain_;
-        sr *= pan_r_gain_;
-        float pk = fabsf(sl) > fabsf(sr) ? fabsf(sl) : fabsf(sr);
-        if(pk > block_peak)
-            block_peak = pk;
-        l[i] = sl;
-        r[i] = sr;
-        if(send > 0.f)
-        {
-            reverb_send_l[i] += sl * send;
-            reverb_send_r[i] += sr * send;
-        }
-        if(delay_send > 0.f)
-        {
-            delay_send_l[i] += sl * delay_send;
-            delay_send_r[i] += sr * delay_send;
-        }
+        FilterBlock(filter_l_, filter_fade_, l, size);
+        if(!mono)
+            FilterBlock(filter_r_, filter_fade_, r, size);
     }
-    last_block_peak_ = block_peak;
+    // Wavefolder -- before the meter, so IsLimiting() reads the post-fold
+    // signal. Skipped entirely at Fold 0%: gain 1.0 is only unity for
+    // |s| < 1 -- past that it folds the peak back down, so a loud chord
+    // got folded (a buzzy crackle) instead of reaching the limiter.
+    if(fold_amount01_ > 0.f)
+    {
+        FoldBlock(l, size, fold_gain_);
+        if(!mono)
+            FoldBlock(r, size, fold_gain_);
+    }
+    if(mono)
+        for(size_t i = 0; i < size; i++)
+            r[i] = l[i];
+
+    // Fold Trim and Gain into the limiter, which catches the rare peaks
+    // (bigger chords, a resonant filter), then Level, Pan and the sends.
+    ramps_.Begin(fold_trim_ * gain_, output_level_ * pan_l_gain_, output_level_ * pan_r_gain_);
+    const OutputStage out = {l, r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r,
+                             reverb_send01_, delay_send01_, sample_rate_};
+    last_block_peak_ = out.Run(size, ramps_, pre_limiter_level_, pre_limiter_clip_hold_);
 }
 
 void DexedSynth::ApplyPatchToHeldVoices()

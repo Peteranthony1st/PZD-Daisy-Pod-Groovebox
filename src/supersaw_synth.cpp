@@ -1,4 +1,5 @@
 #include "supersaw_synth.h"
+#include "output_stage.h"
 #include "fast_math.h"
 #include "pan_law.h"
 #include "itcm.h"
@@ -106,7 +107,9 @@ inline float SawAt(uint32_t ph)
 // inv is 1 / inc.
 inline void AddWraps(float* buf, int n, uint32_t ph, uint32_t inc, float inv, float g)
 {
-    if(inc == 0)
+    // Most chunks have no wrap: found in whole numbers. (ph 0 gets past
+    // this and is worked out below.)
+    if((uint64_t)inc * (uint32_t)(n + 1) < (uint64_t)(uint32_t)(0u - ph) || inc == 0)
         return;
     // Samples until the wrap, as a fraction: (2^32 - ph) / inc.
     float       tau    = (ph == 0 ? 4294967296.f : (float)(uint32_t)(0u - ph)) * inv;
@@ -129,6 +132,21 @@ inline void AddWraps(float* buf, int n, uint32_t ph, uint32_t inc, float inv, fl
             buf[jw - 1] -= g * (u * u + u + u + 1.f);
         }
         tau += period;
+    }
+}
+
+// buf[1..n] = a + j x b: two running sums, so neither waits on the other.
+// n is at most kEnvStep and buf has kEnvStep + 2.
+inline void Ramp(float* buf, int n, float a, float b)
+{
+    float       x = a + b, y = x + b;
+    const float bb = b + b;
+    for(int j = 1; j <= n; j += 2)
+    {
+        buf[j]     = x;
+        buf[j + 1] = y;
+        x += bb;
+        y += bb;
     }
 }
 
@@ -163,27 +181,100 @@ inline void RenderChunk(const float* ss, const float* o2, float* mix, int nn, fl
                         const FilterCoefs& c, ChunkState& st)
 {
     ChunkState z = st; // in registers for the loop
-    for(int j = 1; j <= nn; j++)
-    {
+    // Two halves a sample apart: while the last stage filters sample j, the
+    // first half (high-pass, OSC2, first stage) is already on j + 1. Each
+    // is a chain where every step waits for the one before, so together
+    // they fill each other's waits.
+    const auto front = [&](int j) __attribute__((always_inline)) {
         const float x0 = ss[j];
         const float hp = hpc * (z.hp_y1 + x0 - z.hp_x1);
         z.hp_x1        = x0;
         z.hp_y1        = hp;
-        float x        = hp + o2[j];
-        if(kTwoStage)
-        {
-            const SvfOut a = SvfStage(x, z.s1a, z.s2a, c.a1a, c.a2a, c.a3a, c.k1);
-            x = kType == 0 ? a.low : (kType == 1 ? a.high : a.band);
-        }
+        const float x  = hp + o2[j];
+        if(!kTwoStage)
+            return x;
+        const SvfOut a = SvfStage(x, z.s1a, z.s2a, c.a1a, c.a2a, c.a3a, c.k1);
+        return kType == 0 ? a.low : (kType == 1 ? a.high : a.band);
+    };
+    const auto back = [&](int j, float x) __attribute__((always_inline)) {
         const SvfOut b = SvfStage(x, z.s1b, z.s2b, c.a1b, c.a2b, c.a3b, c.kb);
         const float  y = kType == 0 ? b.low : (kType == 1 ? b.high : b.band);
         z.amp += da;
         mix[j - 1] += y * z.amp;
+    };
+    float x = front(1);
+    for(int j = 1; j < nn; j++)
+    {
+        const float next = front(j + 1);
+        back(j, x);
+        x = next;
     }
+    back(nn, x);
     st = z;
 }
 
+// The same while the filter's type or slope changes: every output of each
+// stage, blended from the old settings to the new. Out of line, in flash:
+// it's rare.
+constexpr int kFadeSamples = 512; // whole blocks of 64
+struct TypeFade
+{
+    float low[2], band[2], high[2], two[2]; // from, to
+    float g;                                // how far at the block's start
+};
+TypeFade g_fade;
+__attribute__((noinline)) void RenderFadeChunk(const float* ss, const float* o2, float* mix, int nn,
+                                               float hpc, float da, const FilterCoefs& c, ChunkState& z,
+                                               size_t i0)
+{
+    const TypeFade& f = g_fade;
+    float           g = f.g + (float)i0 * (1.f / (float)kFadeSamples);
+    for(int j = 1; j <= nn; j++)
+    {
+        g += 1.f / (float)kFadeSamples;
+        const float lo = f.low[0] + (f.low[1] - f.low[0]) * g, bd = f.band[0] + (f.band[1] - f.band[0]) * g,
+                    hi = f.high[0] + (f.high[1] - f.high[0]) * g, tw = f.two[0] + (f.two[1] - f.two[0]) * g;
+        const float hp = hpc * (z.hp_y1 + ss[j] - z.hp_x1);
+        z.hp_x1        = ss[j];
+        z.hp_y1        = hp;
+        const float  x = hp + o2[j];
+        const SvfOut a = SvfStage(x, z.s1a, z.s2a, c.a1a, c.a2a, c.a3a, c.k1);
+        const float  y = x + (a.low * lo + a.band * bd + a.high * hi - x) * tw;
+        const SvfOut b = SvfStage(y, z.s1b, z.s2b, c.a1b, c.a2b, c.a3b, c.kb);
+        z.amp += da;
+        mix[j - 1] += (b.low * lo + b.band * bd + b.high * hi) * z.amp;
+    }
+}
+
 } // namespace
+
+// A block of the filter's fade to a new type or slope, starting one if none
+// is running (a change meanwhile waits for it to finish).
+__attribute__((noinline)) void SupersawSynth::FadeType(size_t size)
+{
+    if(fade_left_ == 0)
+    {
+        if(!fade_to_24db_)
+            for(Voice& v : voices_) // the first stage was idle
+                v.f_ic1[0] = v.f_ic2[0] = 0.f;
+        fade_from_      = fade_to_;
+        fade_from_24db_ = fade_to_24db_;
+        fade_to_        = filter_type_;
+        fade_to_24db_   = filter_24db_;
+        fade_left_      = kFadeSamples;
+    }
+    const FilterType t[2] = {fade_from_, fade_to_};
+    for(int i = 0; i < 2; i++)
+    {
+        g_fade.low[i]  = t[i] == FilterType::LowPass ? 1.f : 0.f;
+        g_fade.high[i] = t[i] == FilterType::HighPass ? 1.f : 0.f;
+        g_fade.band[i] = t[i] == FilterType::BandPass ? 1.f : 0.f;
+    }
+    g_fade.two[0] = fade_from_24db_ ? 1.f : 0.f;
+    g_fade.two[1] = fade_to_24db_ ? 1.f : 0.f;
+    g_fade.g      = 1.f - (float)fade_left_ * (1.f / (float)kFadeSamples);
+    fade_left_    = fade_left_ > (int)size ? fade_left_ - (int)size : 0;
+}
 
 void SupersawSynth::Init(float sample_rate)
 {
@@ -951,6 +1042,11 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                 pre_limiter_level_ = 0.f;
             if(pre_limiter_clip_hold_ > 0.f)
                 pre_limiter_clip_hold_ -= inv_sr * (float)size;
+            ramps_.Snap(gain_, output_level_ * pan_l_gain_, output_level_ * pan_r_gain_);
+            fade_from_ = fade_to_ = filter_type_;
+            fade_from_24db_ = fade_to_24db_ = filter_24db_;
+            fade_left_  = 0;
+            cutoff_now_ = -1.f;
             return;
         }
     }
@@ -961,15 +1057,33 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
     const float cutoff01 = mod_wheel_target_ == ModWheelTarget::FilterCutoff
                                ? cutoff01_ + mod_wheel01_ * (1.f - cutoff01_)
                                : cutoff01_;
-    const float base_oct  = log2f(kCutoffMinHz) + cutoff01 * log2f(kCutoffMaxHz / kCutoffMinHz);
+    // A jump (an editor slider clicked, a MIDI CC) glides, up to ~40 ms for
+    // the whole range; a fast knob turn never goes this quickly.
+    constexpr float kMostCutoff = 0.03f;
+    const float     cutoff_from = cutoff_now_ < 0.f ? cutoff01 : cutoff_now_;
+    cutoff_now_                 = cutoff01 > cutoff_from + kMostCutoff   ? cutoff_from + kMostCutoff
+                                  : cutoff01 < cutoff_from - kMostCutoff ? cutoff_from - kMostCutoff
+                                                                         : cutoff01;
+    const float oct_span  = log2f(kCutoffMaxHz / kCutoffMinHz);
+    const float base_from = log2f(kCutoffMinHz) + cutoff_from * oct_span;
+    const float base_step = (cutoff_now_ - cutoff_from) * oct_span / (float)n_steps;
     const float env_oct   = (fenv_depth01_ * 2.f - 1.f) * kFilterEnvOctaves;
     const float max_hz    = sample_rate_ * 0.45f;
     // Resonance: the TptSvf's curve (res^0.25), on the last stage only; at
     // 24 dB the first stage is a plain Butterworth one.
-    float k_res = 2.f * (1.f - powf(res01_ * 0.95f, 0.25f));
-    if(k_res < 0.05f)
-        k_res = 0.05f;
-    const bool  two_stage = filter_24db_;
+    // Worked out only when the knob moves.
+    if(res01_ != res_seen01_)
+    {
+        res_seen01_ = res01_;
+        k_res_      = 2.f * (1.f - powf(res01_ * 0.95f, 0.25f));
+        if(k_res_ < 0.05f)
+            k_res_ = 0.05f;
+    }
+    const float k_res = k_res_;
+    const bool fading = (fade_left_ > 0 || filter_type_ != fade_to_ || filter_24db_ != fade_to_24db_);
+    if(fading)
+        FadeType(size);
+    const bool  two_stage = fading || fade_to_24db_;
     const float k1        = two_stage ? 1.4142136f : k_res;
     const float lfo_pitch = (lfo_.Depth(kLfoPitch));
     const float lfo_pitch_semis = lfo_pitch * (lfo_pitch < 0.f ? -lfo_pitch : lfo_pitch) * kLfoPitchSemis;
@@ -981,7 +1095,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
     const float side_gain   = side_gain_ * g1 * kVoiceGain;
     const float osc2_gain   = g2 * 0.5f * kVoiceGain;
     const Osc2Wave   wave2  = osc2_wave_;
-    const FilterType ftype  = filter_type_;
+    const FilterType ftype  = fade_to_;
 
     for(size_t i = 0; i < size; i++)
         g_supersaw_mix[i] = 0.f;
@@ -1035,7 +1149,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
             float       amp = a_from;
 
             // Filter coefficients for this step.
-            float oct = base_oct + v.vel_oct + fe * env_oct * v.vel_scale + lfo * lfo_filt_oct * fade
+            float oct = base_from + base_step * (float)(s + 1) + v.vel_oct + fe * env_oct * v.vel_scale + lfo * lfo_filt_oct * fade
                         + key_follow01_ * (v.pitch - 60.f) * (1.f / 12.f);
             float hz = FastExp2(oct);
             hz       = hz < kCutoffMinHz ? kCutoffMinHz : (hz > max_hz ? max_hz : hz);
@@ -1063,7 +1177,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
             const float a1a = DD * inv_a, a2a = ND * inv_a, a3a = NN * inv_a;
 
             // OSC1 and OSC2 for this chunk (index 1..n, see AddWraps()).
-            float     ss[kEnvStep + 1], o2[kEnvStep + 1];
+            float     ss[kEnvStep + 2], o2[kEnvStep + 2];
             const int nn = (int)n;
             {
                 constexpr float kScale = 1.f / 2147483648.f;
@@ -1073,15 +1187,19 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                         ss[j] = 0.f;
                 else
                 {
-                    float a = SawAt(ph[0]) * centre_gain;
-                    float b = (float)inc[0] * kScale * centre_gain;
+                    // The six side saws share a gain, so they add up as
+                    // whole numbers (an eighth each, to fit): still finer
+                    // than a float.
+                    int32_t  sa = 0;
+                    uint32_t sb = 0;
                     for(int k = 1; k < 7; k++)
                     {
-                        a += SawAt(ph[k]) * side_gain;
-                        b += (float)inc[k] * kScale * side_gain;
+                        sa += (int32_t)(ph[k] ^ 0x80000000u) >> 3;
+                        sb += inc[k] >> 3;
                     }
-                    for(int j = 1; j <= nn; j++)
-                        ss[j] = a + b * (float)j;
+                    const float eighths = 8.f * kScale * side_gain;
+                    Ramp(ss, nn, SawAt(ph[0]) * centre_gain + (float)sa * eighths,
+                         (float)inc[0] * kScale * centre_gain + (float)sb * eighths);
                     AddWraps(ss, nn, ph[0], inc[0], inv[0], centre_gain);
                     for(int k = 1; k < 7; k++)
                         AddWraps(ss, nn, ph[k], inc[k], inv[k], side_gain);
@@ -1093,8 +1211,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                     case Osc2Wave::Saw:
                     {
                         const float a2 = SawAt(ph[7]) * osc2_gain;
-                        for(int j = 1; j <= nn; j++)
-                            o2[j] = a2 + b2 * (float)j;
+                        Ramp(o2, nn, a2, b2);
                         AddWraps(o2, nn, ph[7], inc[7], inv[7], osc2_gain);
                         break;
                     }
@@ -1129,7 +1246,11 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
             float*            mix = g_supersaw_mix + i0;
             const FilterCoefs c   = {a1a, a2a, a3a, k1, a1b, a2b, a3b, k_res};
             ChunkState        cs  = {hp_x1, hp_y1, s1a, s2a, s1b, s2b, amp};
-            switch((int)ftype * 2 + (two_stage ? 1 : 0))
+            if(fading)
+            {
+                RenderFadeChunk(ss, o2, mix, nn, hpc, da, c, cs, i0);
+            }
+            else switch((int)ftype * 2 + (two_stage ? 1 : 0))
             {
                 case 0: RenderChunk<0, false>(ss, o2, mix, nn, hpc, da, c, cs); break;
                 case 1: RenderChunk<0, true>(ss, o2, mix, nn, hpc, da, c, cs); break;
@@ -1164,51 +1285,12 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
         eff_output_level = powf(l01, 2.5f) * 1.4f;
     }
     const float depth_glide = 1.f / (0.02f * sample_rate_);
-    const float send        = reverb_send01_;
-    const float delay_send  = delay_send01_;
-    float       block_peak  = 0.f;
-    for(size_t i = 0; i < size; i++)
-    {
-        const float depth_was = chorus_depth_smoothed_;
-        chorus_depth_smoothed_ += (chorus_depth01_ - chorus_depth_smoothed_) * depth_glide;
-        if(chorus_depth_smoothed_ != depth_was)
-            chorus_.SetLfoDepth(chorus_depth_smoothed_);
-        float l, r;
-        chorus_.Process(g_supersaw_mix[i], l, r);
-        l *= gain_;
-        r *= gain_;
-
-        const float pre_mag = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
-        if(pre_mag > pre_limiter_level_)
-            pre_limiter_level_ = pre_mag;
-        else
-            pre_limiter_level_ -= pre_limiter_level_ * meter_release;
-        if(pre_mag >= kPreLimiterClipThreshold)
-            pre_limiter_clip_hold_ = kClipHoldSeconds;
-        else if(pre_limiter_clip_hold_ > 0.f)
-            pre_limiter_clip_hold_ -= inv_sr;
-
-        l = FastTanh(l) * eff_output_level;
-        r = FastTanh(r) * eff_output_level;
-        const float sl = l * pan_l_gain_;
-        const float sr = r * pan_r_gain_;
-        const float pk = fabsf(sl) > fabsf(sr) ? fabsf(sl) : fabsf(sr);
-        if(pk > block_peak)
-            block_peak = pk;
-        out_l[i] = sl;
-        out_r[i] = sr;
-        if(send > 0.f)
-        {
-            reverb_send_l[i] += sl * send;
-            reverb_send_r[i] += sr * send;
-        }
-        if(delay_send > 0.f)
-        {
-            delay_send_l[i] += sl * delay_send;
-            delay_send_r[i] += sr * delay_send;
-        }
-    }
-    last_block_peak_ = block_peak;
+    chorus_.ProcessBlock(g_supersaw_mix, out_l, out_r, size, chorus_depth_smoothed_, chorus_depth01_,
+                         depth_glide);
+    ramps_.Begin(gain_, eff_output_level * pan_l_gain_, eff_output_level * pan_r_gain_);
+    const OutputStage out = {out_l, out_r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r,
+                             reverb_send01_, delay_send01_, sample_rate_};
+    last_block_peak_ = out.Run(size, ramps_, pre_limiter_level_, pre_limiter_clip_hold_);
 }
 
 // --- Presets -----------------------------------------------------------

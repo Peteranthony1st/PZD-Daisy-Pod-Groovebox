@@ -698,6 +698,7 @@ function build() {
     row.append(label, c.el, c.out);
     g.pages.get(s.page).appendChild(row);
     s.card = g.pages.get(s.page);
+    s.row = row;
   });
   // The pictures: each card with an envelope, a filter or an LFO.
   for (const g of groups.values()) for (const card of g.pages.values()) addGraph(card);
@@ -1355,6 +1356,7 @@ function showValue(i, v, text) {
   s.text = text;
   s.put(v);
   for (const w of s.views) if (w.out) w.out.textContent = text;
+  if (s.row && s.name === "Release") s.row.hidden = text === "--"; // a drum kit has none
   if (s.group === "Grains") drawWave();
   if (s.card && s.card.graph) graphSoon(s.card);
   if (s.opEg) opEgSoon(s.opEg);

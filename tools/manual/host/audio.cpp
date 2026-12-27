@@ -68,6 +68,27 @@ bool DexedHoldsByLevel4(int e)
     return false;
 }
 
+// Nor is a very slow Rate 4 stuck: at 0 a DX7 takes about five minutes to
+// fade. Rendered on, up to ten, it has to reach silence.
+bool DexedFadesSlowly(int e)
+{
+    void  Render(int e, float* l, float* r, float* rl, float* rr, float* dl, float* dr);
+    float l[48], r[48], rl[48], rr[48], dl[48], dr[48];
+    for(int second = 0; second < 600; second++)
+    {
+        float peak = 0.f;
+        for(int b = 0; b < 1000; b++)
+        {
+            Render(e, l, r, rl, rr, dl, dr);
+            for(int i = 0; i < 48; i++)
+                peak = fmaxf(peak, fmaxf(fabsf(l[i]), fabsf(r[i])));
+        }
+        if(peak < 1e-4f)
+            return true;
+    }
+    return false;
+}
+
 int g_problems = 0;
 void Problem(const std::string& s)
 {
@@ -229,7 +250,6 @@ int main(int argc, char** argv)
         reverb.SetDecayDiffusion01(ui.GetReverbDecayDiffusion01());
         reverb.SetDamping01(ui.GetReverbDamping01());
         SharedDelay::Settings ds = ui.GetDelaySettings();
-        delay.Configure(ds, tempo.GetBpm(), kSr);
 
         for(int e = 0; e < 8; e++)
         {
@@ -242,6 +262,7 @@ int main(int argc, char** argv)
             float l[kBlock], r[kBlock], rl[kBlock], rr[kBlock], dl[kBlock], dr[kBlock], ol[kBlock], orr[kBlock];
             for(long b = 0; b < play + tail; b++)
             {
+                delay.Configure(ds, tempo.GetBpm(), kSr); // every block, as main.cpp does
                 if(b < play && rand() % 6 == 0)
                 {
                     if(held.size() < 12 && rand() % 3)
@@ -285,7 +306,7 @@ int main(int argc, char** argv)
             }
             if(!w.bad && w.peak > 8.f)
                 Problem(w.what + ": runaway, peak " + std::to_string(w.peak));
-            if(!w.bad && w.Stuck() && !((e == 1 || e == 2) && DexedHoldsByLevel4(e)))
+            if(!w.bad && w.Stuck() && !((e == 1 || e == 2) && (DexedHoldsByLevel4(e) || DexedFadesSlowly(e))))
                 Problem(w.what + ": stuck, 12 s after the last note off " + std::to_string(w.TailDb())
                         + " dB, no quieter than 5 s after (" + std::to_string(w.MidDb()) + " dB)");
             if(!fx.bad && fx.peak > 8.f)

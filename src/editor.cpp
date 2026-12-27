@@ -166,6 +166,8 @@ constexpr Setting kSupersaw[] = {
      SHOW(snprintf(o, n, "%d", s->GetMaxVoices()))},
     {"Voice", "Velocity", kLevel, 0, 0, "", 0, GET(s->GetVelSens01()), SET(s->SetVelSens01(v)),
      SHOW(s->GetVelSens01() > 0.f ? Pct(s->GetVelSens01(), o, n) : (void)snprintf(o, n, "Off"))},
+    {"Voice", "Wheel", kChoice, 0, 3, "Off|Detune|Cutoff|Level", 0, GET((int)s->GetModWheelTarget()),
+     SET(s->SetModWheelTarget((S::ModWheelTarget)(int)v)), SHOW(snprintf(o, n, "%s", ""))},
 
     {"Chorus", "Depth", kLevel, 0, 0, "", 0, GET(s->GetChorusDepth01()), SET(s->SetChorusDepth01(v)),
      SHOW(Pct(s->GetChorusDepth01(), o, n))},
@@ -371,10 +373,12 @@ constexpr Setting kDexed[] = {
            Pct(s->GetFilterCutoff01(), o, n)),                                                    \
     TLEVEL(T, "Filter", "Resonance", GetFilterResonance01, SetFilterResonance01,                  \
            Pct(s->GetFilterResonance01(), o, n))
-#define ENV_ROWS(T, page)                                                                         \
+#define ENV_ROWS_TO_SUSTAIN(T, page)                                                              \
     TLEVEL(T, page, "Attack", GetAttack01, SetAttack01, Secs(s->GetAttackSeconds(), o, n)),       \
     TLEVEL(T, page, "Decay", GetDecay01, SetDecay01, Secs(s->GetDecaySeconds(), o, n)),           \
-    TLEVEL(T, page, "Sustain", GetSustain01, SetSustain01, Pct(s->GetSustain01(), o, n)),         \
+    TLEVEL(T, page, "Sustain", GetSustain01, SetSustain01, Pct(s->GetSustain01(), o, n))
+#define ENV_ROWS(T, page)                                                                         \
+    ENV_ROWS_TO_SUSTAIN(T, page),                                                                 \
     TLEVEL(T, page, "Release", GetRelease01, SetRelease01, Secs(s->GetReleaseSeconds(), o, n))
 #define MIX_ROWS(T)                                                                               \
     TLEVEL(T, "Mix", "Level", GetOutputLevel01, SetOutputLevel01, Pct(s->GetOutputLevel01(), o, n)), \
@@ -500,9 +504,20 @@ constexpr Setting kSmpvo[] = {
     {"Setup", "Velocity", kLevel, 0, 0, "", 0, TGET(SS, s->GetVelSens01()), TSET(SS, s->SetVelSens01(v)),
      TSHOW(SS, s->GetVelSens01() > 0.f ? Pct(s->GetVelSens01(), o, n) : (void)snprintf(o, n, "Off"))},
 };
+// SMPDR's Release: "--" for a drum kit, which has none, and the editor
+// hides the row.
+void DrumRelease(void* p, int, char* o, size_t n)
+{
+    const SS* s = (const SS*)p;
+    if(s->UsesRelease())
+        Secs(s->GetReleaseSeconds(), o, n);
+    else
+        snprintf(o, n, "--");
+}
 constexpr Setting kSmpdr[] = {
     FILTER_ROWS(SS),
-    ENV_ROWS(SS, "Env"),
+    ENV_ROWS_TO_SUSTAIN(SS, "Env"),
+    {"Env", "Release", kLevel, 0, 0, "", 0, TGET(SS, s->GetRelease01()), TSET(SS, s->SetRelease01(v)), DrumRelease},
     MIX_ROWS(SS),
     {"Setup", "Choke", kSwitch, 0, 1, "Off|On", 0, TGET(SS, s->GetMonoChoke() ? 1 : 0),
      TSET(SS, s->SetMonoChoke(v > 0.5f)), NoText},
@@ -516,6 +531,7 @@ constexpr Setting kSmpdr[] = {
 #undef TLEVEL
 #undef FILTER_ROWS
 #undef ENV_ROWS
+#undef ENV_ROWS_TO_SUSTAIN
 #undef MIX_ROWS
 #undef DRAWBAR
 #undef LFO_ROWS
@@ -1470,7 +1486,10 @@ uint32_t Encoded(int i)
     if(p.kind == kLevel)
     {
         const float c = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
-        return (uint32_t)(c * 1000000.f + 0.5f);
+        // A kit with or without a Release shows it differently: a bit above
+        // the ones that are sent, so the change goes out.
+        const uint32_t none = p.show == DrumRelease && !((SS*)e)->UsesRelease() ? 1u << 31 : 0;
+        return (uint32_t)(c * 1000000.f + 0.5f) | none;
     }
     const int step = (int)(v + (v >= 0.f ? 0.5f : -0.5f)) - p.lo;
     return step < 0 ? 0 : (uint32_t)step;

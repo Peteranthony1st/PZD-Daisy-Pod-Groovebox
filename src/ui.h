@@ -1677,6 +1677,9 @@ class Ui
     // unlike Save, this never overwrites anything, it only ever creates a
     // new numbered file.
     void TriggerExport();
+#ifdef CPU_AUDIT
+    friend void CpuAudit(int op, int arg, uint32_t* out, int* n); // it can start an export
+#endif
     // Button2 short press on Global:Export: same render as TriggerExport()
     // but resampled to 44100 Hz and written under custom/EXPnnn.wav
     // instead of WAV/EXPnnn.wav -- see PerformanceStore::ExportWav()'s

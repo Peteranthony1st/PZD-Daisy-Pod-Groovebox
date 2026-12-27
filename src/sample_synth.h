@@ -3,6 +3,8 @@
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
+#include "gain_ramp.h"
+#include "envelope.h"
 #include "looper_layer.h" // FilterMode, kFilterMinHz/kFilterMaxHz
 
 // A 10-voice polyphonic sample player -- the third synth engine
@@ -59,6 +61,19 @@ class SampleSynth
                      float volume01, int8_t pitch_offset_semis = 0);
     bool  SlotHasSample(int index) const { return index >= 0 && index < kMaxSampleSlots && slots_[index].len > 0; }
     // The lowest note a slot answers to (a kit pad's own note).
+    // Whether Release does anything: a drum pad plays to its end whatever the
+    // key does, so only a pitched (chromatic) sample hears it.
+    bool  UsesRelease() const
+    {
+        bool drums = false;
+        for(const SampleSlot& s : slots_)
+        {
+            if(s.len > 0 && s.chromatic)
+                return true;
+            drums |= s.len > 0;
+        }
+        return !drums;
+    }
     int   SlotLowNote(int index) const { return SlotHasSample(index) ? slots_[index].low_note : -1; }
 
     // Capture/Trim's own "Play" button (Ui::SampleSynthParamPage::Trim)
@@ -296,9 +311,9 @@ class SampleSynth
         float         vel_gain     = 1.f; // from velocity and Vel Sens, set at NoteOn
         uint32_t      triggered_at = 0;
         int           slot         = -1; // which SampleSlot this voice reads from
-        float         read_pos     = 0.f;
+        double        read_pos     = 0.0; // a float runs out of digits (and off pitch) seconds in
         float         read_inc     = 1.f;
-        daisysp::Adsr adsr;
+        Envelope      adsr;
     };
     Voice    voices_[kMaxVoices];
     uint32_t trigger_seq_ = 0;
@@ -355,6 +370,8 @@ class SampleSynth
     float current_pitch_mult_ = 1.f; // recomputed once per sample in Process()
 
     TptSvf filter_l_, filter_r_;
+    FilterFade filter_fade_;
+    CutoffCurve cutoff_curve_;
     FilterMode   filter_mode_     = FilterMode::Off;
     float        filter_cutoff01_ = 1.f;
     float        filter_res01_    = 0.f;
@@ -366,6 +383,9 @@ class SampleSynth
     float output_level01_ = 0.70f;
     float output_level_   = 1.f; // powf(output_level01_,2.5f)*1.4f, cached by the setter
     float gain01_         = 0.f;
+    // Level x Gain into the limiter, and Pan after it, gliding (see
+    // gain_ramp.h).
+    OutputRamps ramps_;
     float vel_sens01_     = kDefaultVelSens01;
     float gain_           = 1.f; // powf(4, gain01_), cached by SetGain01()
     float pan01_          = 0.5f;

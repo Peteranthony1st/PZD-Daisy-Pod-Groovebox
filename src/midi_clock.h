@@ -167,7 +167,9 @@ class ClockFollow
         err_lp_      = 0.f;
     }
 
-    Out Update(const In& in)
+    // Out of line, and so out of ITCM: once a block, and only when
+    // following a clock.
+    __attribute__((noinline)) Out Update(const In& in)
     {
         Out o;
         const MidiClockIn::State& s = in.s;

@@ -20,7 +20,7 @@
 <h2>SMPVO: one sound across the keyboard</h2>
 <p>SMPVO's Preset page starts with <strong>Sounds</strong>, <strong>Captured</strong> and <strong>Multi</strong>, then a folder, then an item. Its own pages capture and tune a sound:</p>
 <div class="side">
-  <figure><pre class="shot" id="smv-capture">@engine 27
+  <figure><pre class="shot" id="smv-capture">@engine SampleSynthVoice
 turn 5</pre></figure>
   <div>
   <p><strong>Capture</strong>: B1 picks the source (Direct, Layer or Import) and holding B2 records or captures. <strong>Trim</strong>: K1 and K2 set the start and end, B1 plays the result and holding B2 saves it as a Sound. <strong>Tune</strong>: K1 tunes captures and K2 imports, ±24 semitones, and B1 and B2 switch each between Mono and Poly.</p>
@@ -29,11 +29,11 @@ turn 5</pre></figure>
 
 <h2>SMPDR: kits and breaks</h2>
 <div class="side">
-  <figure><pre class="shot" id="smd-setup">@engine 28
+  <figure><pre class="shot" id="smd-setup">@engine SampleSynthDrum
 @808
 turn 3</pre></figure>
   <div>
-  <p>SMPDR's Preset page goes straight to its <strong>Kits</strong> and <strong>Breaks</strong>. A kit plays its pads poly; a break starts with Choke on, so each new pad cuts the last.</p>
+  <p>SMPDR's Preset page goes straight to its <strong>Kits</strong> and <strong>Breaks</strong>. A kit plays its pads poly; a break starts with Choke on, so each new pad cuts the last. Pads play to the end of their sample, so <code>Env</code> has no Release here.</p>
   <p><strong>Setup</strong>: K1 tunes the kit, ±24 semitones. B1 switches Mono (choke) and Poly for this kit. K2 sets how many slices to cut a single loop into, 0–16, and holding B2 applies it.</p>
   </div>
 </div>

@@ -1,4 +1,5 @@
 #include "granular_engine.h"
+#include "output_stage.h"
 #include "fast_math.h"
 #include "pan_law.h"
 #include "svf_setup.h"
@@ -6,6 +7,8 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include "stm32h7xx.h"
 
 using namespace daisysp;
 
@@ -82,7 +85,7 @@ void GranularEngine::Init(float sample_rate)
     sample_rate_ = sample_rate;
     for(int i = 0; i < kHannTableSize; i++)
         hann_table_[i]
-            = 0.5f * (1.f - cosf(2.f * kPi * (float)i / (float)(kHannTableSize - 1)));
+            = (int32_t)(1073741823.f * (1.f - cosf(2.f * kPi * (float)i / (float)(kHannTableSize - 1))));
 
     for(int v = 0; v < kNumVoices; v++)
         voices_[v].adsr.Init(sample_rate);
@@ -377,7 +380,7 @@ void GranularEngine::NoteOn(uint8_t note, uint8_t velocity)
     // A voice taken over mid-note restarts its attack from where its
     // envelope already is, not from zero (that would click).
     if(retrig)
-        vc.adsr.Retrigger(false);
+        vc.adsr.Retrigger();
 
     // First grain straight away, not after the scheduler's countdown, so
     // nothing waits before it sounds. Rhythm step 0 gates it too: a
@@ -387,11 +390,14 @@ void GranularEngine::NoteOn(uint8_t note, uint8_t velocity)
         if((rhythm_mask_cached_ & 1u) != 0)
         {
             float note_mult = grain_follows_note_ ? vc.note_rate : 1.f;
-            TriggerGrain(vi, PointerSamples(vc),
+            TriggerGrain(vi, -1, PointerSamples(vc),
                          grain_tune_rate_ * note_mult * ResolveDirectionSign(), vc.note_gain);
         }
         vc.rhythm_step = 1 % kRhythmSteps;
-        vc.countdown   = CurrentGrainIntervalSamples();
+        int sounding   = 0;
+        for(const Voice& o : voices_)
+            sounding += o.gate || o.adsr.IsRunning();
+        vc.countdown = SpawnIntervalSamples(sounding);
     }
     __enable_irq();
 }
@@ -527,6 +533,19 @@ float GranularEngine::ComputeRhythmStepSamples() const
 float GranularEngine::CurrentGrainIntervalSamples() const
 {
     return rhythm_index_ == 0 ? HopSamples() : ComputeRhythmStepSamples();
+}
+
+// The interval a sounding voice starts grains at: Density's, but no faster
+// than its share of the pool lasts. Faster, every grain would be taken for
+// the next while still fading in, and hardly be heard. A Rhythm keeps its
+// steps.
+float GranularEngine::SpawnIntervalSamples(int sounding) const
+{
+    if(rhythm_index_ != 0)
+        return ComputeRhythmStepSamples();
+    const float hop    = HopSamples();
+    const float fewest = GrainLenSamples() * (float)(sounding > 1 ? sounding : 1) * (1.f / (float)kPoolGrains);
+    return hop > fewest ? hop : fewest;
 }
 
 float GranularEngine::GrainLenSamples() const
@@ -739,17 +758,8 @@ float GranularEngine::GetGrainSizeFraction01() const
     return Clampf(GrainLenSamples() / (float)src_len_, 0.f, 1.f);
 }
 
-// Called from RenderGrainSpan() (itself ITCM, see its own comment below)
-// once per rendered grain sample, same miss as that function's own.
 DSY_ITCM_TEXT
-float GranularEngine::ReadHann(float phase01) const
-{
-    // Nearest entry -- see kHannTableSize's own comment.
-    return hann_table_[(int)(Clampf(phase01, 0.f, 1.f) * (float)(kHannTableSize - 1) + 0.5f)];
-}
-
-DSY_ITCM_TEXT
-void GranularEngine::TriggerGrain(int v, float read_pos, float read_inc, float gain)
+void GranularEngine::TriggerGrain(int v, int at, float read_pos, float read_inc, float gain)
 {
     // How a chord shares the pool: a free slot first; failing that, if
     // this voice holds less than its fair share (pool / voices sounding)
@@ -769,7 +779,11 @@ void GranularEngine::TriggerGrain(int v, float read_pos, float read_inc, float g
         for(int i = 0; i < kPoolGrains; i++)
             owned[grains_[i].voice]++;
         for(int k = 0; k < kNumVoices; k++)
-            if(voices_[k].gate || voices_[k].adsr.IsRunning())
+            // Still running at sample `at` of the chunk: the voices up to v
+            // have had theirs, the rest are at the one before. (-1: outside
+            // the audio, just now.)
+            if(voices_[k].gate
+               || (at < 0 ? voices_[k].adsr.IsRunning() : (k <= v ? at : at - 1) < chunk_live_[k]))
                 sounding++;
         int share = kPoolGrains / (sounding > 0 ? sounding : 1);
         int from  = v;
@@ -796,12 +810,57 @@ void GranularEngine::TriggerGrain(int v, float read_pos, float read_inc, float g
     g.voice     = (uint8_t)v;
     g.phase     = 0.f;
     g.phase_inc = len > 0.f ? 1.f / len : 1.f;
-    g.read_pos  = src_len_ > 0 ? fmodf(read_pos, (float)src_len_) : 0.f;
-    if(g.read_pos < 0.f && src_len_ > 0)
-        g.read_pos += (float)src_len_;
+    float start = src_len_ > 0 ? fmodf(read_pos, (float)src_len_) : 0.f;
+    if(start < 0.f && src_len_ > 0)
+        start += (float)src_len_;
+    g.read_idx  = (int32_t)start;
+    g.read_frac = start - (float)g.read_idx;
     g.read_inc = read_inc;
     g.gain     = gain;
 }
+
+// Three of the Cortex-M7's one-cycle multiplies, with plain C++ for the
+// computer builds.
+namespace
+{
+#if defined(__ARM_FEATURE_DSP)
+// The low (left) halves of two stereo frames, and the high (right) ones,
+// each as a pair for DualMul().
+inline uint32_t PairLow(uint32_t a, uint32_t b) { return __PKHBT(a, b, 16); }
+inline uint32_t PairHigh(uint32_t a, uint32_t b) { return __PKHTB(b, a, 16); }
+inline int32_t  DualMul(uint32_t a, uint32_t b) { return (int32_t)__SMUAD(a, b); }
+inline int32_t  MulHigh(int32_t a, int32_t b)
+{
+    int32_t r;
+    __asm__("smmulr %0, %1, %2" : "=r"(r) : "r"(a), "r"(b));
+    return r;
+}
+inline int32_t AddMulHigh(int32_t acc, int32_t a, int32_t b)
+{
+    int32_t r;
+    __asm__("smmlar %0, %1, %2, %3" : "=r"(r) : "r"(a), "r"(b), "r"(acc));
+    return r;
+}
+#else
+inline uint32_t PairLow(uint32_t a, uint32_t b) { return (a & 0xffffu) | (b << 16); }
+inline uint32_t PairHigh(uint32_t a, uint32_t b) { return (b & 0xffff0000u) | (a >> 16); }
+inline int32_t  DualMul(uint32_t a, uint32_t b)
+{
+    return (int32_t)(int16_t)a * (int16_t)b + (int32_t)(int16_t)(a >> 16) * (int16_t)(b >> 16);
+}
+inline int32_t MulHigh(int32_t a, int32_t b)
+{
+    return (int32_t)(((int64_t)a * b + 0x80000000LL) >> 32);
+}
+inline int32_t AddMulHigh(int32_t acc, int32_t a, int32_t b) { return acc + MulHigh(a, b); }
+#endif
+inline uint32_t LoadFrame(const int16_t* p)
+{
+    uint32_t w;
+    std::memcpy(&w, p, sizeof(w));
+    return w;
+}
+} // namespace
 
 // Called from RenderPoolSpan() (itself ITCM, see below) once per
 // grain per span -- the actual per-grain buffer read/interpolation/
@@ -810,12 +869,13 @@ void GranularEngine::TriggerGrain(int v, float read_pos, float read_inc, float g
 // callers above it were tagged. Grain state lives in locals for the whole
 // span and is written back once at the end.
 DSY_ITCM_TEXT
-void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, float* out_l,
-                                      float* out_r, size_t count) const
+void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, int32_t* out,
+                                      size_t count) const
 {
     const int      len       = (int)src_len_;
     const int16_t* src       = src_s16_;
-    float          read_pos  = g.read_pos;
+    int            idx       = g.read_idx;
+    float          frac      = g.read_frac;
     const float    read_inc  = g.read_inc;
     float          phase     = g.phase;
     const float    phase_inc = g.phase_inc;
@@ -826,11 +886,21 @@ void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, floa
     // position nears either end of the source or its window finishes --
     // worked out once, so those samples need none of the per-sample edge
     // clamps or end checks below. One sample of margin each way absorbs
-    // float rounding in the running sums. A release grain (fade != null)
-    // also stops short of its fade reaching zero.
+    // rounding in the running sums. A release grain (fade != null) also
+    // stops short of its fade reaching zero.
+    //
+    // It runs in whole numbers, which the M7 does in far fewer cycles than
+    // the same sum in floats: both channels' two samples are read as two
+    // words, blended by one dual multiply each, and scaled by the window
+    // and gain as they're added.
     size_t j = 0;
-    if(len > 2 && phase_inc > 0.f && read_pos >= 0.f && read_pos < (float)(len - 2))
+    constexpr float kMaxFastInc = 256.f;                // keeps `pos` inside 32 bits
+    constexpr float kGainOne    = kChunkOne * 8589934592.f / 32767.f; // see gain_q
+    const float     gain_f      = gain * f * kGainOne;
+    if(len > 2 && phase_inc > 0.f && idx >= 0 && idx < len - 2 && read_inc < kMaxFastInc
+       && read_inc > -kMaxFastInc && gain_f < 2147483000.f)
     {
+        const float read_pos = (float)idx + frac;
         float by_phase = (1.f - phase) / phase_inc - 1.f;
         float by_read  = read_inc > 0.f   ? ((float)(len - 2) - read_pos) / read_inc - 1.f
                          : read_inc < 0.f ? read_pos / -read_inc - 1.f
@@ -842,38 +912,66 @@ void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, floa
             if(by_fade < safe_f)
                 safe_f = by_fade;
         }
-        size_t safe = safe_f <= 0.f ? 0 : (safe_f >= (float)count ? count : (size_t)safe_f);
-        const float hann_scale = (float)(kHannTableSize - 1);
-        const float f_step     = fade ? fade_inc : 0.f;
-        for(; j < safe; j++)
+        const size_t safe = safe_f <= 0.f ? 0 : (safe_f >= (float)count ? count : (size_t)safe_f);
+        if(safe > 0)
         {
-            int            idx0 = (int)read_pos;
-            float          frac = read_pos - (float)idx0;
-            const int16_t* p0   = src + 2 * idx0;
-            float l   = (float)p0[0] + ((float)p0[2] - (float)p0[0]) * frac;
-            float r   = (float)p0[1] + ((float)p0[3] - (float)p0[1]) * frac;
-            float env = hann_table_[(int)(phase * hann_scale + 0.5f)] * gain * f;
-            out_l[j] += l * env;
-            out_r[j] += r * env;
-            read_pos += read_inc;
-            phase += phase_inc;
-            f -= f_step;
+            // Position: 16 bits of fraction, from frame `idx` on. Window:
+            // the table's index in the top 10 bits, half a step up so that
+            // cutting it off takes the nearest entry.
+            constexpr float kPhaseOne = (float)(kHannTableSize - 1) * 4194304.f; // 1 << 22
+            const uint32_t* const base = (const uint32_t*)(const void*)(src + 2 * idx);
+            int32_t        pos       = (int32_t)(frac * 65536.f);
+            const int32_t  pos_step  = (int32_t)(read_inc * 65536.f + (read_inc < 0.f ? -0.5f : 0.5f));
+            uint32_t       win       = (uint32_t)(phase * kPhaseOne) + (1u << 21);
+            const uint32_t win_step  = (uint32_t)(phase_inc * kPhaseOne + 0.5f);
+            // The two blend weights add up to 32767, and AddMulHigh() and
+            // MulHigh() each drop 32 bits (the window's full scale is 31).
+            int32_t        gain_q    = (int32_t)gain_f;
+            const int32_t  gain_step = fade ? (int32_t)(gain * fade_inc * kGainOne) : 0;
+            int32_t*       o         = out;
+            int32_t* const o_end     = out + 2 * safe;
+            do
+            {
+                const int16_t* const p  = (const int16_t*)(base + (pos >> 16));
+                const uint32_t       a  = LoadFrame(p), b = LoadFrame(p + 2);
+                const uint32_t       fr = ((uint32_t)pos >> 1) & 0x7fffu;
+                const uint32_t       w  = (fr << 16) + 32767u - fr;
+                const int32_t        e  = MulHigh(hann_table_[win >> 22], gain_q);
+                o[0] = AddMulHigh(o[0], DualMul(PairLow(a, b), w), e);
+                o[1] = AddMulHigh(o[1], DualMul(PairHigh(a, b), w), e);
+                pos += pos_step;
+                win += win_step;
+                gain_q -= gain_step;
+                o += 2;
+            } while(o != o_end);
+
+            j = safe;
+            const float n = (float)safe;
+            phase += phase_inc * n;
+            if(fade)
+                f -= fade_inc * n;
+            // Whole samples and the rest kept apart: far into a long
+            // source one float hasn't the digits left for both.
+            frac += read_inc * n;
+            const int whole = (int)floorf(frac);
+            idx += whole;
+            frac -= (float)whole;
         }
     }
 
     for(; j < count; j++)
     {
-        int   idx0 = (int)read_pos;
-        float frac = read_pos - (float)idx0;
+        int   idx0 = idx;
+        float fr   = frac;
         if(idx0 < 0)
         {
             idx0 = 0;
-            frac = 0.f;
+            fr   = 0.f;
         }
         else if(idx0 >= len)
         {
             idx0 = len - 1;
-            frac = 0.f;
+            fr   = 0.f;
         }
         // Clamp, don't wrap, at the buffer's last sample -- src_l_/src_r_
         // isn't guaranteed to be a seamless loop (a captured loop layer
@@ -887,23 +985,34 @@ void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, floa
         int   idx1 = idx0 + 1 < len ? idx0 + 1 : idx0;
         const int16_t* p0 = src + 2 * idx0;
         const int16_t* p1 = src + 2 * idx1;
-        float l    = (float)p0[0] + ((float)p1[0] - (float)p0[0]) * frac;
-        float r    = (float)p0[1] + ((float)p1[1] - (float)p0[1]) * frac;
-        float env  = ReadHann(phase) * gain * f;
+        float l    = (float)p0[0] + ((float)p1[0] - (float)p0[0]) * fr;
+        float r    = (float)p0[1] + ((float)p1[1] - (float)p0[1]) * fr;
+        // Nearest entry -- see kHannTableSize's own comment.
+        float env  = (float)hann_table_[(int)(Clampf(phase, 0.f, 1.f) * (float)(kHannTableSize - 1) + 0.5f)]
+                    * (gain * f * (kChunkOne / 2147483648.f));
 
-        out_l[j] += l * env;
-        out_r[j] += r * env;
+        out[2 * j] += (int32_t)(l * env);
+        out[2 * j + 1] += (int32_t)(r * env);
 
-        read_pos += read_inc;
         // Same clamp-not-wrap reasoning as idx1 above, for the grain's
         // ongoing read position -- a grain that runs past either end just
         // holds at that edge (silent-ish anyway, this close to the buffer
         // boundary and to the grain's own natural end) instead of jumping to
         // the opposite end of a buffer that was never meant to loop.
-        if(read_pos >= (float)len)
-            read_pos = (float)len - 1.f;
-        else if(read_pos < 0.f)
-            read_pos = 0.f;
+        frac += read_inc;
+        const int whole = (int)floorf(frac);
+        idx += whole;
+        frac -= (float)whole;
+        if(idx >= len)
+        {
+            idx  = len - 1;
+            frac = 0.f;
+        }
+        else if(idx < 0)
+        {
+            idx  = 0;
+            frac = 0.f;
+        }
         phase += phase_inc;
         if(fade)
         {
@@ -923,8 +1032,9 @@ void GranularEngine::RenderGrainSpan(Grain& g, float* fade, float fade_inc, floa
             break;
     }
 
-    g.read_pos = read_pos;
-    g.phase    = phase;
+    g.read_idx  = idx;
+    g.read_frac = frac;
+    g.phase     = phase;
     if(fade)
         *fade = f;
 }
@@ -942,13 +1052,12 @@ void GranularEngine::RenderPoolSpan(size_t from, size_t to)
     {
         int v = grains_[i].voice;
         if(grains_[i].active)
-            RenderGrainSpan(grains_[i], nullptr, 0.f, chunk_l_[v] + from, chunk_r_[v] + from,
-                            count);
+            RenderGrainSpan(grains_[i], nullptr, 0.f, chunk_[v] + 2 * from, count);
         if(release_fades_[i] > 0.f)
         {
             int rv = release_grains_[i].voice;
-            RenderGrainSpan(release_grains_[i], &release_fades_[i], kFadeInc, chunk_l_[rv] + from,
-                            chunk_r_[rv] + from, count);
+            RenderGrainSpan(release_grains_[i], &release_fades_[i], kFadeInc,
+                            chunk_[rv] + 2 * from, count);
         }
     }
 }
@@ -974,6 +1083,24 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
             sounding++;
     }
 
+    // Overlap-add gain compensation: grains overlapping at once (Size x
+    // the grain rate, at most a voice's share of the pool) would otherwise
+    // add up linearly. Full 1/n, not sqrt -- sqrt still let loudness creep
+    // up as density rose. The share follows the notes over half a grain, as
+    // the grains themselves change hands.
+    const float grain_len      = GrainLenSamples();
+    const float spawn_interval = SpawnIntervalSamples(sounding);
+    const float sharing        = sounding > 1 ? (float)sounding : 1.f;
+    const float share_step     = 2.f * (float)size * (float)(kNumVoices - 1) / grain_len;
+    if(!any_busy)
+        sharing_ = sharing;
+    sharing_      = Clampf(sharing, sharing_ - share_step, sharing_ + share_step);
+    float overlap = grain_len / (rhythm_index_ == 0 ? HopSamples() : spawn_interval);
+    overlap       = Clampf(overlap, 1.f, rhythm_index_ == 0 ? (float)kPoolGrains / sharing_ : (float)kPoolGrains);
+    const float overlap_gain = grain_volume01_ / overlap;
+    const float level_l      = output_level_ * gain_ * pan_l_gain_;
+    const float level_r      = output_level_ * gain_ * pan_r_gain_;
+
     // Silent and nothing pending: skip all the per-sample work. Output is
     // plain zero, the sends get nothing, and the meters decay as they
     // would have.
@@ -986,12 +1113,17 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
             pre_limiter_level_ = 0.f;
         if(pre_limiter_clip_hold_ > 0.f)
             pre_limiter_clip_hold_ -= inv_sr * (float)size;
+        ramps_.Snap(overlap_gain, level_l, level_r);
+        filter_fade_.Snap(filter_mode_, filter_l_, filter_r_);
+        cutoff_curve_.Snap();
         return;
     }
-    float block_peak = 0.f;
     bool has_source = src_len_ > 0;
 
-    float cutoff_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, filter_cutoff01_);
+    const bool filtering = filter_fade_.Begin(filter_mode_, size, filter_l_, filter_r_);
+    if(!filtering)
+        cutoff_curve_.Snap();
+    float cutoff_hz = cutoff_curve_.Hz(filter_cutoff01_, kFilterMinHz, kFilterMaxHz);
     float nyquist_guard = sample_rate_ / 3.f - 1.f;
     cutoff_hz = cutoff_hz < kFilterMinHz ? kFilterMinHz
                 : cutoff_hz > nyquist_guard ? nyquist_guard
@@ -1001,13 +1133,8 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
     filter_r_.SetFreq(cutoff_hz);
     filter_r_.SetRes(filter_res01_ * 0.9f);
 
-    // Overlap-add gain compensation: grains overlapping at once (Size x
-    // the grain rate, at most the pool) would otherwise add up linearly.
-    // Full 1/n, not sqrt -- sqrt still let loudness creep up as density
-    // rose.
-    float overlap = GrainLenSamples() / CurrentGrainIntervalSamples();
-    overlap       = Clampf(overlap, 1.f, (float)kPoolGrains);
-    const float overlap_gain = grain_volume01_ / overlap;
+    OutputRamps ramps = ramps_; // see gain_ramp.h
+    ramps.Begin(overlap_gain, level_l, level_r);
 
     // Chord headroom target, see chord_scale_.
     const float chord_target = sounding > 1 ? 1.f / sqrtf((float)sounding) : 1.f;
@@ -1027,16 +1154,23 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
     {
         const size_t n = size - base < kRenderChunk ? size - base : kRenderChunk;
         for(int v = 0; v < kNumVoices; v++)
-            for(size_t j = 0; j < n; j++)
+            for(size_t j = 0; busy[v] && j < n; j++) // the others are never read
             {
-                chunk_l_[v][j]   = 0.f;
-                chunk_r_[v][j]   = 0.f;
-                chunk_env_[v][j] = 0.f;
+                chunk_[v][2 * j]     = 0;
+                chunk_[v][2 * j + 1] = 0;
+                chunk_env_[v][j]     = 0.f;
             }
 
         if(has_source)
         {
             size_t done = 0;
+            for(int v = 0; v < kNumVoices; v++)
+            {
+                Voice& vc      = voices_[v];
+                chunk_live_[v] = -1;
+                if(busy[v] && (vc.gate || vc.adsr.IsRunning()))
+                    chunk_live_[v] = (int)vc.adsr.Render(chunk_env_[v], n, vc.gate);
+            }
             for(size_t j = 0; j < n; j++)
             {
                 for(int v = 0; v < kNumVoices; v++)
@@ -1044,12 +1178,11 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
                     if(!busy[v])
                         continue;
                     Voice& vc        = voices_[v];
-                    chunk_env_[v][j] = vc.adsr.Process(vc.gate);
                     // Grains keep spawning through the WHOLE release tail,
                     // not just while the key is held -- otherwise a long
                     // Release has nothing new to shape once the grains in
                     // flight at NoteOff finish.
-                    if(!(vc.gate || vc.adsr.IsRunning()))
+                    if(!vc.gate && (int)j >= chunk_live_[v])
                         continue;
                     AdvancePointer(vc, loop_lo, loop_hi);
                     vc.countdown -= 1.f;
@@ -1067,10 +1200,10 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
                         float note_mult = grain_follows_note_ ? vc.note_rate : 1.f;
                         RenderPoolSpan(done, j);
                         done = j;
-                        TriggerGrain(v, pos, grain_tune_rate_ * note_mult * ResolveDirectionSign(),
+                        TriggerGrain(v, (int)j, pos, grain_tune_rate_ * note_mult * ResolveDirectionSign(),
                                      vc.note_gain);
                     }
-                    vc.countdown += CurrentGrainIntervalSamples();
+                    vc.countdown += spawn_interval;
                 }
             }
             RenderPoolSpan(done, n);
@@ -1084,15 +1217,16 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
             {
                 if(!busy[v])
                     continue;
-                mixed_l += chunk_l_[v][j] * chunk_env_[v][j];
-                mixed_r += chunk_r_[v][j] * chunk_env_[v][j];
+                mixed_l += (float)chunk_[v][2 * j] * chunk_env_[v][j];
+                mixed_r += (float)chunk_[v][2 * j + 1] * chunk_env_[v][j];
             }
             if(chord_scale_ < chord_target)
                 chord_scale_ = fminf(chord_scale_ + chord_step, chord_target);
             else if(chord_scale_ > chord_target)
                 chord_scale_ = fmaxf(chord_scale_ - chord_step, chord_target);
-            mixed_l *= overlap_gain * chord_scale_;
-            mixed_r *= overlap_gain * chord_scale_;
+            const float grain_gain = ramps.drive.Next() * chord_scale_ * (1.f / kChunkOne);
+            mixed_l *= grain_gain;
+            mixed_r *= grain_gain;
 
             // Safety backstop -- overlap and chord compensation handle the
             // common case, but release fades and a hot source can still
@@ -1101,96 +1235,51 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
             mixed_l = Clampf(mixed_l, -1.f, 1.f);
             mixed_r = Clampf(mixed_r, -1.f, 1.f);
 
-            float fl = mixed_l, fr = mixed_r;
-            if(filter_mode_ != FilterMode::Off)
-            {
-                filter_l_.Process(mixed_l);
-                filter_r_.Process(mixed_r);
-                switch(filter_mode_)
-                {
-                    case FilterMode::LowPass: fl = filter_l_.Low(); fr = filter_r_.Low(); break;
-                    case FilterMode::HighPass: fl = filter_l_.High(); fr = filter_r_.High(); break;
-                    case FilterMode::BandPass: fl = filter_l_.Band(); fr = filter_r_.Band(); break;
-                    default: break;
-                }
-            }
-
-            fl *= output_level_ * gain_ * pan_l_gain_;
-            fr *= output_level_ * gain_ * pan_r_gain_;
-
-            // Trim preview (see PlayTrimPreview()'s own comment), injected
-            // here -- AFTER output_level_/pan, not mixed into mixed_l/
-            // mixed_r earlier -- on purpose. output_level_ can scale up to
-            // 12x (see SetOutputLevel01()'s own comment), tuned to
-            // compensate for how quiet a REAL grain signal is after Hann-
-            // window overlap-gain division and grain_volume01_; a real
-            // hardware bug confirmed this previously
-            // added the raw, unattenuated source sample into mixed_l/r
-            // BEFORE that multiply, so it got hit by the same up-to-12x
-            // compensation a real (far quieter) grain signal needs, playing
-            // back extremely loud even after a first attempt to fix it by
-            // scaling down by grain_volume01_ alone -- nowhere near enough
-            // against a 12x multiplier. Added here instead, with its own
-            // small fixed gain completely independent of output_level_/pan/
-            // the filter (previewing the raw trim selection, not a filtered
-            // or panned version of it), so its loudness stays predictable
-            // regardless of how Output Level or Grain Volume happen to be
-            // set. Still runs through the pre-limiter tracking and FastTanh()
-            // safety net just below, same as everything else.
-            constexpr float kPreviewGain = 0.5f;
-            if(preview_active_)
-            {
-                if(preview_pos_ < src_len_)
-                {
-                    fl += src_l_[preview_pos_] * kPreviewGain;
-                    fr += src_r_[preview_pos_] * kPreviewGain;
-                    preview_pos_++;
-                }
-                else
-                {
-                    preview_active_ = false;
-                }
-            }
-
-            // See IsLimiting()'s/GetPreLimiterLevel01()'s own comments --
-            // both read the PRE-limiter value specifically, since FastTanh()
-            // below bounds its own output to (-1,1) no matter how hard
-            // this is driving it.
-            float pre_limiter_mag = fabsf(fl) > fabsf(fr) ? fabsf(fl) : fabsf(fr);
-            if(pre_limiter_mag > pre_limiter_level_)
-                pre_limiter_level_ = pre_limiter_mag;
-            else
-                pre_limiter_level_
-                    -= pre_limiter_level_ * meter_release;
-            if(pre_limiter_mag >= kPreLimiterClipThreshold)
-                pre_limiter_clip_hold_ = kClipHoldSeconds;
-            else if(pre_limiter_clip_hold_ > 0.f)
-                pre_limiter_clip_hold_ -= inv_sr;
-
-            // Soft limiter -- output_level_'s own ceiling was raised well past
-            // unity (see SetOutputLevel01()'s comment) specifically so the
-            // Output Level knob has enough real headroom to compensate for
-            // this engine's own overlap-gain and center-pan attenuation, which
-            // Dexed/the loop layers don't have -- this is what makes pushing
-            // that knob all the way up loud instead of just clipping. FastTanh()
-            // is near-transparent at normal levels and only compresses once a
-            // peak actually approaches/exceeds unity, same convention as
-            // DexedSynth::Process()'s own limiter.
-            fl = FastTanh(fl);
-            fr = FastTanh(fr);
-            float pk = fabsf(fl) > fabsf(fr) ? fabsf(fl) : fabsf(fr);
-            if(pk > block_peak)
-                block_peak = pk;
-
-            out_l[i] = fl;
-            out_r[i] = fr;
-            reverb_send_l[i] += fl * reverb_send01_;
-            reverb_send_r[i] += fr * reverb_send01_;
-            delay_send_l[i] += fl * delay_send01_;
-            delay_send_r[i] += fr * delay_send01_;
+            out_l[i] = mixed_l;
+            out_r[i] = mixed_r;
         }
     }
-    last_block_peak_ = block_peak;
+
+    if(filtering)
+    {
+        FilterBlock(filter_l_, filter_fade_, out_l, size);
+        FilterBlock(filter_r_, filter_fade_, out_r, size);
+    }
+
+    // Level and Pan go into the limiter here, not after it as on the
+    // other engines: Output Level reaches well past unity, to make up for
+    // the overlap gain and the centre pan, and the limiter is what makes
+    // the top of that knob loud instead of clipped.
+    for(size_t i = 0; i < size; i++)
+    {
+        out_l[i] *= ramps.l.Next();
+        out_r[i] *= ramps.r.Next();
+    }
+    ramps_ = ramps;
+
+    // Trim preview (see PlayTrimPreview()), AFTER the level, pan and
+    // filter on purpose: Output Level can scale by up to 12x, tuned for a
+    // real grain signal, far too loud for the raw sample. Its own fixed
+    // gain keeps its loudness the same wherever the knobs are.
+    constexpr float kPreviewGain = 0.5f;
+    for(size_t i = 0; preview_active_ && i < size; i++)
+    {
+        if(preview_pos_ < src_len_)
+        {
+            out_l[i] += src_l_[preview_pos_] * kPreviewGain;
+            out_r[i] += src_r_[preview_pos_] * kPreviewGain;
+            preview_pos_++;
+        }
+        else
+            preview_active_ = false;
+    }
+
+    // The meter, limiter and sends, with no more gain.
+    OutputRamps unity;
+    unity.Snap(1.f, 1.f, 1.f);
+    const OutputStage out = {out_l, out_r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r,
+                             reverb_send01_, delay_send01_, sample_rate_};
+    last_block_peak_ = out.Run(size, unity, pre_limiter_level_, pre_limiter_clip_hold_);
 }
 
 void GranularEngine::ApplyPreset(const GranularPresetData& p)

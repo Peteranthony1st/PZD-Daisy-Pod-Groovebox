@@ -3,8 +3,10 @@
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
+#include "string_bank.h"
 #include "fast_chorus.h"
 #include "synth_lfo.h"
+#include "gain_ramp.h"
 #include "looper_layer.h" // FilterMode, kFilterMinHz/kFilterMaxHz
 #include "ensemble_factory_data.h"
 
@@ -386,7 +388,7 @@ class EnsembleSynth
 
     struct Voice
     {
-        daisysp::OscillatorBank osc;
+        StringBank              osc;
         daisysp::Adsr           adsr;
         // Organ: one 32-bit phase per voice, running at half the 16'
         // pitch (wraps by itself, no compare). Each drawbar reads it
@@ -487,6 +489,10 @@ class EnsembleSynth
 
     // Same curve every other engine's own Output Level uses
     // (GranularEngine::SetOutputLevel01() etc.).
+    // The gain into the limiter, and Level x Pan after it, gliding (see
+    // gain_ramp.h).
+    OutputRamps ramps_;
+
     float gain01_ = 0.f;
     float gain_   = 1.f; // powf(4, gain01_), cached by SetGain01()
     float output_level01_ = 0.70f;
@@ -508,6 +514,8 @@ class EnsembleSynth
     // The chorus is stereo, so each side has its own filter (one would
     // do if it were switched to mono, see Process()).
     TptSvf filter_, filter_r_;
+    FilterFade filter_fade_;
+    CutoffCurve cutoff_curve_;
     FilterMode   filter_mode_     = FilterMode::Off;
     float        filter_cutoff01_ = 1.f;
     float        filter_res01_    = 0.f;

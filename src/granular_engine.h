@@ -3,6 +3,8 @@
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
+#include "gain_ramp.h"
+#include "envelope.h"
 #include "looper_layer.h" // FilterMode, kFilterMinHz/kFilterMaxHz
 
 // A granular voice: one grain cloud per note, read around each voice's
@@ -412,7 +414,8 @@ class GranularEngine
         uint8_t voice     = 0;   // whose envelope this grain is heard through
         float   phase     = 0.f; // 0..1 through the grain's own Hann window
         float   phase_inc = 0.f;
-        float   read_pos  = 0.f; // absolute sample index into the source
+        int32_t read_idx  = 0;   // where it reads: a whole source sample...
+        float   read_frac = 0.f; // ...and 0..1 past it
         float   read_inc  = 1.f; // signed -- direction + pitch combined
         float   gain      = 1.f;
     };
@@ -428,16 +431,16 @@ class GranularEngine
         float    scan_sign    = 1.f;   // PingPong's current heading
         float    countdown    = 0.f;   // samples until the next grain
         int      rhythm_step  = 0;
-        daisysp::Adsr adsr;
+        Envelope      adsr;
     };
 
     // Steal a pool slot for voice v and start a grain there -- see the
     // .cpp for how a chord shares the pool.
-    void  TriggerGrain(int v, float read_pos, float read_inc, float gain);
-    // Renders one grain for `count` consecutive samples, ADDING into
-    // out_l/out_r. fade/fade_inc: the release-fade gain and its per-sample
-    // decrement (nullptr/0 for a live grain).
-    void  RenderGrainSpan(Grain& g, float* fade, float fade_inc, float* out_l, float* out_r,
+    void  TriggerGrain(int v, int at, float read_pos, float read_inc, float gain);
+    // Renders one grain for `count` consecutive samples, ADDING into out
+    // (left, right, left..., see kChunkOne). fade/fade_inc: the release-fade
+    // gain and its per-sample decrement (nullptr/0 for a live grain).
+    void  RenderGrainSpan(Grain& g, float* fade, float fade_inc, int32_t* out,
                            size_t count) const;
     // Every pool grain (live and fading) from chunk sample `from` to
     // `to`, each into its own voice's buffer. Process() calls this up to
@@ -452,8 +455,8 @@ class GranularEngine
     float GrainLenSamples() const;
     float HopSamples() const; // one voice's grain interval at Rhythm Off
     float CurrentGrainIntervalSamples() const;
+    float SpawnIntervalSamples(int sounding) const;
     float ComputeRhythmStepSamples() const;
-    float ReadHann(float phase01) const;
     float ResolveDirectionSign();
     float Random01();
     void  RecomputeRhythmPattern();
@@ -534,6 +537,8 @@ class GranularEngine
     static constexpr float kMaxAdsrSeconds = 3.f;
 
     TptSvf filter_l_, filter_r_;
+    FilterFade filter_fade_;
+    CutoffCurve cutoff_curve_;
     FilterMode   filter_mode_     = FilterMode::Off;
     float        filter_cutoff01_ = 1.f;
     float        filter_res01_    = 0.f;
@@ -546,6 +551,10 @@ class GranularEngine
     // Chord headroom: 1/sqrt(voices sounding), ramped per sample so a
     // note starting or ending never steps the level.
     float chord_scale_     = 1.f;
+    float sharing_         = 1.f; // voices the pool is shared between, gliding (see Process())
+    // Grain Volume over the grains' overlap, and Level x Gain x Pan,
+    // gliding (see gain_ramp.h).
+    OutputRamps ramps_;
     // See IsLimiting()'s own comment. Checked against the PRE-tanhf()
     // value in Process().
     float pre_limiter_clip_hold_ = 0.f;
@@ -563,15 +572,20 @@ class GranularEngine
     // Read nearest-entry (no interpolation) -- 1024 points keeps the
     // stepping error ~-56dB below each grain, masked by its own content.
     static constexpr int kHannTableSize = 1024;
-    float hann_table_[kHannTableSize];
+    int32_t hann_table_[kHannTableSize]; // full scale 1 << 31
 
     // Per-chunk scratch for Process(): a control pass (envelopes,
     // pointers, triggers) renders grains into each voice's buffer up to
     // every trigger point, then a mix pass applies each voice's envelope.
     static constexpr size_t kRenderChunk = 64;
-    float chunk_l_[kNumVoices][kRenderChunk];
-    float chunk_r_[kNumVoices][kRenderChunk];
+    // Grains add up as whole numbers, kChunkOne to 1.0: room for +-256,
+    // far more than the pool can reach, and steps at -138 dB.
+    static constexpr float kChunkOne = 8388608.f; // 1 << 23
+    int32_t chunk_[kNumVoices][2 * kRenderChunk]; // left, right, left...
     float chunk_env_[kNumVoices][kRenderChunk];
+    // The samples of this chunk each voice's envelope is still running
+    // after; -1 if it wasn't running when the chunk began.
+    int   chunk_live_[kNumVoices];
 
     float waveform_peaks_[kWaveformCols] = {};
 };

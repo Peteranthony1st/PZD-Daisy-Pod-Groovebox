@@ -83,31 +83,102 @@ class Bus
         r_.Init();
     }
 
-    // Every block. The time and tone (a powf, and an expf) are worked out
-    // only when what they come from changes.
+    // Every block. A new Time (or Sync step, or tempo) isn't jumped to: the
+    // read point travels there, as a tape echo's motor changing speed, so
+    // the echoes bend in pitch on the way -- up an octave at most as the
+    // time shortens, down two as it lengthens. The time and tone (a powf,
+    // and an expf) are worked out only when what they come from changes.
     void Configure(const Settings& s, float bpm, float sample_rate)
     {
         if(!have_time_ || s.time01 != cfg_time01_ || s.sync != cfg_sync_ || bpm != cfg_bpm_
            || sample_rate != cfg_sr_)
+            SetTime(s, bpm, sample_rate);
+        if(step_ != 0.f || (float)now_ != delay_samples_)
+            Travel(sample_rate);
+        // In and out of Off over ~10 ms (see gain_ramp.h).
+        const float wet = IsOff(s.time01) ? 0.f : 1.f;
+        wet_step_       = (wet - wet_now_) * (1.f / 480.f);
+        if(fabsf(wet - wet_now_) < 1e-3f)
         {
-            float samples = TimeMs(s.time01, s.sync, bpm) * 0.001f * sample_rate;
-            samples       = samples < 1.f ? 1.f
-                            : samples > (float)kMaxSamples - 1.f ? (float)kMaxSamples - 1.f
-                                                                  : samples;
-            delay_samples_ = samples;
-            cfg_time01_    = s.time01;
-            cfg_sync_      = s.sync;
-            cfg_bpm_       = bpm;
-            cfg_sr_        = sample_rate;
-            have_time_     = true;
+            wet_now_  = wet;
+            wet_step_ = 0.f;
         }
-        l_.SetDelay(delay_samples_);
-        r_.SetDelay(delay_samples_);
         float fb = s.feedback01 < 0.f ? 0.f : s.feedback01 > 1.f ? 1.f : s.feedback01;
         feedback_ = fb * kMaxFeedback;
         pingpong_ = s.pingpong01 < 0.f ? 0.f : s.pingpong01 > 1.f ? 1.f : s.pingpong01;
-        if(have_tone_ && s.tone01 == cfg_tone01_ && sample_rate == cfg_tone_sr_)
+        if(!have_tone_ || s.tone01 != cfg_tone01_ || sample_rate != cfg_tone_sr_)
+            SetTone(s, sample_rate);
+    }
+
+    // False while Off, once its fade is over: nothing to Process().
+    bool Running() const { return wet_now_ != 0.f || wet_step_ != 0.f; }
+
+    // Read both lines before either Write(), so the crossed feedback uses
+    // this sample's real output, not a half-updated one.
+    inline void Process(float in_l, float in_r, float* out_l, float* out_r)
+    {
+        if(step_ != 0.f)
+        {
+            now_ += step_;
+            l_.SetDelay((float)now_);
+            r_.SetDelay((float)now_);
+        }
+        float wet_l = l_.Read();
+        float wet_r = r_.Read();
+        lp_l_ += tone_coef_ * (wet_l - lp_l_);
+        lp_r_ += tone_coef_ * (wet_r - lp_r_);
+        float mono = (in_l + in_r) * 0.7071f; // ~equal loudness when it all goes one side
+        float w_l  = in_l + pingpong_ * (mono - in_l);
+        float w_r  = in_r * (1.f - pingpong_);
+        // Off fades what's written as well as what's heard, so there's no
+        // edge in the lines where writing stopped and started again.
+        wet_now_ += wet_step_;
+        l_.Write((w_l + lp_r_ * feedback_) * wet_now_);
+        r_.Write((w_r + lp_l_ * feedback_) * wet_now_);
+        *out_l = wet_l * wet_now_;
+        *out_r = wet_r * wet_now_;
+    }
+
+  private:
+    // These run only while something changes, so they're kept out of
+    // line, and out of ITCM.
+    __attribute__((noinline)) void SetTime(const Settings& s, float bpm, float sample_rate)
+    {
+        cfg_time01_ = s.time01;
+        cfg_sync_   = s.sync;
+        cfg_bpm_    = bpm;
+        cfg_sr_     = sample_rate;
+        if(have_time_ && IsOff(s.time01))
+            return; // fading out: stay where it is
+        float samples = TimeMs(s.time01, s.sync, bpm) * 0.001f * sample_rate;
+        samples       = samples < 1.f ? 1.f
+                        : samples > (float)kMaxSamples - 1.f ? (float)kMaxSamples - 1.f
+                                                              : samples;
+        delay_samples_ = samples;
+        // Nothing to bend: the first time, or coming from Off.
+        if(!have_time_ || !Running())
+            Arrive();
+        have_time_ = true;
+    }
+
+    // How far the read point moves each sample of the block to come:
+    // towards the target over ~120 ms, within the speed limits (see
+    // Configure()), and easing in rather than starting at full speed.
+    __attribute__((noinline)) void Travel(float sample_rate)
+    {
+        const float left = delay_samples_ - (float)now_;
+        if(fabsf(left) < 0.02f && fabsf(step_) < 1e-3f)
+        {
+            Arrive();
             return;
+        }
+        float want = left / (0.12f * sample_rate);
+        want       = want < -1.f ? -1.f : want > 0.75f ? 0.75f : want;
+        step_ += (want - step_) * 0.2f;
+    }
+
+    __attribute__((noinline)) void SetTone(const Settings& s, float sample_rate)
+    {
         cfg_tone01_  = s.tone01;
         cfg_tone_sr_ = sample_rate;
         have_tone_   = true;
@@ -121,24 +192,14 @@ class Bus
         }
     }
 
-    // Read both lines before either Write(), so the crossed feedback uses
-    // this sample's real output, not a half-updated one.
-    inline void Process(float in_l, float in_r, float* out_l, float* out_r)
+    void Arrive()
     {
-        float wet_l = l_.Read();
-        float wet_r = r_.Read();
-        lp_l_ += tone_coef_ * (wet_l - lp_l_);
-        lp_r_ += tone_coef_ * (wet_r - lp_r_);
-        float mono = (in_l + in_r) * 0.7071f; // ~equal loudness when it all goes one side
-        float w_l  = in_l + pingpong_ * (mono - in_l);
-        float w_r  = in_r * (1.f - pingpong_);
-        l_.Write(w_l + lp_r_ * feedback_);
-        r_.Write(w_r + lp_l_ * feedback_);
-        *out_l = wet_l;
-        *out_r = wet_r;
+        now_  = delay_samples_;
+        step_ = 0.f;
+        l_.SetDelay(delay_samples_);
+        r_.SetDelay(delay_samples_);
     }
 
-  private:
     // No default member initializers, on purpose: they'd give Bus a
     // constructor that writes to SDRAM before main() has even switched
     // SDRAM on (global constructors run first) -- a hard fault at boot.
@@ -154,5 +215,10 @@ class Bus
     bool  cfg_sync_;
     float cfg_time01_, cfg_bpm_, cfg_sr_, delay_samples_;
     float cfg_tone01_, cfg_tone_sr_;
+    // Where the read point is on its way to delay_samples_ -- a double, as
+    // a float can't add the small last steps to a long delay.
+    double now_;
+    float  step_;
+    float  wet_now_, wet_step_; // 1, or 0 while Off
 };
 } // namespace SharedDelay

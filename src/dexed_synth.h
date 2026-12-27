@@ -3,6 +3,7 @@
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
+#include "gain_ramp.h"
 #include "looper_layer.h" // FilterMode, kFilterMinHz/kFilterMaxHz
 #include "msfa/dx7note.h"
 #include "msfa/controllers.h"
@@ -26,6 +27,12 @@
 class DexedBus
 {
   public:
+    // Written out on purpose: it makes the defaults below get filled in at
+    // startup. Without it the compiler works them out in advance, and in
+    // memory that main() wipes first (DSY_DTCM_BSS and the like) they are
+    // lost, all 0. tools/cpu_audit/check_defaults.sh looks for this.
+    DexedBus() {}
+
     void Init(float sample_rate);
 
     // In place: l/r hold the summed engine output on entry and the
@@ -74,6 +81,9 @@ class DexedBus
     float delay_send01_   = 0.f;
     float output_level01_ = 0.70f;
     float output_level_   = 1.f; // powf(output_level01_, 2.5f)*1.4f, cached by the setter
+    // Fold Trim x Gain into the limiter, and Level x Pan after it,
+    // gliding (see gain_ramp.h).
+    OutputRamps ramps_;
 
     float pre_limiter_clip_hold_ = 0.f;
     float last_block_peak_       = 0.f;
@@ -87,6 +97,8 @@ class DexedBus
     // engine is panned off centre (see the class comment).
     TptSvf     filter_l_;
     TptSvf     filter_r_;
+    FilterFade filter_fade_;
+    CutoffCurve cutoff_curve_;
     // Last block's path. filter_r_ sits idle on the mono path, so on the
     // switch to stereo it takes filter_l_'s state rather than restarting
     // from wherever it stopped (a click with a resonant filter).
@@ -95,7 +107,7 @@ class DexedBus
     float      filter_cutoff01_ = 1.f;
     float      filter_res01_    = 0.f;
 
-    daisysp::Wavefolder fold_; // stateless, so one serves both channels
+    float fold_gain_     = 1.f; // into the wavefolder, see SetFoldAmount01()
     float fold_amount01_ = 0.f;
     float fold_trim01_   = 1.f;
     float gain01_        = 0.f;
@@ -226,7 +238,9 @@ class DexedSynth
     float GetEngineLevel01() const { return engine_level01_; }
     void  SetEnginePan01(float v01);
     float GetEnginePan01() const { return engine_pan01_; }
-    bool  IsCentred() const { return engine_pan01_ == 0.5f; }
+    // Both sides exactly the same -- not while the pan is still gliding
+    // to the centre.
+    bool  IsCentred() const { return engine_pan01_ == 0.5f && ramp_l_.now == ramp_r_.now; }
 
     // Mix/FX/Filter/Fold below are the shared bus's (see DexedBus): the
     // same calls from either engine reach the same settings.
@@ -593,6 +607,7 @@ class DexedSynth
     float engine_pan01_   = 0.5f;
     float bal_l_          = 1.f; // balance gains, cached by SetEnginePan01()
     float bal_r_          = 1.f;
+    GainRamp ramp_l_, ramp_r_; // Level x balance, gliding (see gain_ramp.h)
 
     // msfa's native quantum -- Dx7Note::compute()/EngineMsfa::render()
     // always produce exactly this many samples per call (hardcoded via

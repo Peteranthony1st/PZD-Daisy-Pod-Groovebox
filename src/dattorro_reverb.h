@@ -1,4 +1,5 @@
 #pragma once
+#include "gain_ramp.h"
 #include <cstdint>
 
 // A real Dattorro figure-8 plate reverb (Jon Dattorro, "Effect Design
@@ -85,6 +86,9 @@ class DattorroReverb
     // ReverbSc::SetFeedback() has one ("becomes infinite at 1.0") --
     // verify the top of this range on real hardware before trusting it.
     void SetDecay01(float v01);
+    // The same, gliding there over ~10 ms: once per audio block, so turning
+    // it to 0 doesn't cut the ringing tail off with a click.
+    void GlideDecay01(float v01);
 
     // Tail brightness-over-time. Inverted from the original library's
     // own convention (there, a higher value means LESS damping/
@@ -185,6 +189,9 @@ class DattorroReverb
     DelayBuffer decay_diffusion2_[2];
     DelayBuffer post_damping_[2];
 
+    // Pre-delay in samples: where it is, and the setting it's moving to
+    // (see Process()).
+    float pre_now_, pre_target_;
     float pre_filter_state_;
     float damping_state_[2];
 
@@ -193,8 +200,8 @@ class DattorroReverb
     float input_diffusion2_amount_;
     float decay_diffusion1_amount_;
     float damping_amount_; // internal convention -- see SetDamping01()
-    float decay_amount_;
-    float decay_diffusion2_amount_; // auto-derived, see SetDecay01()
+    GainRamp decay_amount_;
+    GainRamp decay_diffusion2_amount_; // auto-derived, see SetDecay01()
 
     uint16_t t_;
 };

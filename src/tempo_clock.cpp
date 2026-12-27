@@ -229,7 +229,6 @@ float TempoClock::RenderClick(const TempoTick& tick)
 {
     if(tick.beat || tick.count_in_beat)
     {
-        click_env_   = 1.f;
         click_phase_ = 0.f;
         // Count-in clicks and the downbeat get a higher, more insistent
         // pitch than regular beats so they're easy to tell apart by ear.
@@ -240,6 +239,7 @@ float TempoClock::RenderClick(const TempoTick& tick)
         // actually audible) even with the regular per-beat metronome
         // toggled off; regular beat clicks still respect that toggle.
         click_audible_ = tick.count_in_beat || metronome_enabled_;
+        click_env_     = click_audible_ ? 1.f : 0.f; // silent: no sinf to pay for
     }
 
     float out = 0.f;

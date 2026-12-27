@@ -7507,6 +7507,8 @@ bool ExportWav(TempoClock&  tempo,
                 // so its echoes can also feed the reverb (Dly-Rev).
                 if(!export_delay_off)
                 {
+                    if(i % 64 == 0) // every block, as live: it ends its fades there
+                        export_delay.Configure(delay, tempo.GetBpm(), (float)sample_rate);
                     float delay_wet_l, delay_wet_r;
                     export_delay.Process(delay_send_l[i], delay_send_r[i], &delay_wet_l,
                                          &delay_wet_r);

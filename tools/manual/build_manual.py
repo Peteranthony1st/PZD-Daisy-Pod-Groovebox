@@ -18,8 +18,8 @@
 # the card's Demo Song through Global:Perf, ending on Home (K1 at 0.75 is
 # the Demos folder in a list of New + Demos, K2 at 0 its first name, Demo
 # Song -- change them if the template gets saves of its own);
-# "@engine 25" powers on, switches on the engine on the 25th Global page
-# after Tracks and opens it; "@airy" (inside Grains) loads Airy Piano and
+# "@global Reverb" opens that Global page, named as in ui.h's GlobalPage;
+# "@engine Organ" powers on, switches on that page's engine and opens it; "@airy" (inside Grains) loads Airy Piano and
 # comes back to the Grain page; "@808" (inside SMPDR) loads 808 Boom.
 #
 # Then a contents page from the chapter (h1) and section (h2) headings,
@@ -37,15 +37,25 @@ SCALE  = 6                          # PNG pixels per screen pixel
 INK, PANEL = (24, 26, 30), (240, 241, 237)
 MACROS = {
     '@demo': 'wait 2000\nhold enc 1200\nturn 5\ntap b2\nknob 1 0.75\nknob 2 0.0\ntap b2\nwait 3000\nhold enc 1200\nwait 500',
-    '@engine': 'wait 2000\nhold enc 1200\nturn {0}\ntap b1\nclick',
+    '@engine': 'wait 2000\n@global {0}\ntap b1\nclick',
     '@airy': 'turn 13\ntap b2\ntap b2\ntap b2\nwait 3000\nturn -13',
     '@808': 'turn 7\ntap b2\ntap b2\ntap b2\ntap b2\nwait 3000\nturn -7',
 }
 
 
+def global_pages():
+    """The Global pages in the encoder's order, from the firmware."""
+    body = re.search(r'enum class GlobalPage\s*\{(.*?)\};', open(os.path.join(REPO, 'src', 'ui.h')).read(), re.S)[1]
+    return [n.strip() for n in re.sub(r'//[^\n]*', '', body).split(',') if n.strip()]
+
+
 def expand(line):
     word, _, arg = line.strip().partition(' ')
-    return MACROS[word].format(arg) if word in MACROS else line
+    if word == '@global':
+        return 'hold enc 1200\nturn %d' % global_pages().index(arg)
+    if word in MACROS:
+        return '\n'.join(expand(l) for l in MACROS[word].format(arg).split('\n'))
+    return line
 
 
 def render_shots(shots):

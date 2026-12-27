@@ -1,4 +1,5 @@
 #include "ensemble_synth.h"
+#include "output_stage.h"
 #include "fast_math.h"
 #include "pan_law.h"
 #include "svf_setup.h"
@@ -43,6 +44,8 @@ constexpr int kClickSamples = 144;
 // before the shared chorus/filter/limiter run per sample.
 constexpr size_t   kMaxBlock = 256;
 float DSY_DTCM_BSS g_ensemble_mix[kMaxBlock];
+// One voice's oscillator for the block, before its envelope.
+float DSY_DTCM_BSS g_ensemble_osc[kMaxBlock];
 
 // One cycle of `table` at phase / 2^32: top bits index it, the next
 // ones interpolate.
@@ -653,10 +656,12 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                 pre_limiter_level_ = 0.f;
             if(pre_limiter_clip_hold_ > 0.f)
                 pre_limiter_clip_hold_ -= inv_sr * (float)size;
+            ramps_.Snap(gain_, output_level_ * pan_l_gain_, output_level_ * pan_r_gain_);
+            filter_fade_.Snap(filter_mode_, filter_, filter_r_);
+            cutoff_curve_.Snap();
             return;
         }
     }
-    float block_peak = 0.f;
     // Mod wheel -- off by default (ModWheelTarget::Off), explicitly
     // picked via CycleModWheelTarget(). Pushes whichever target is
     // selected UP from its own knob-set base value toward 1.0, scaled
@@ -702,9 +707,10 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
     }
     // Block-rate filter cutoff/res -- same curve/guard every other
     // engine's own bus filter uses.
-    if(filter_mode_ != FilterMode::Off)
+    const bool filtering = filter_fade_.Begin(filter_mode_, size, filter_, filter_r_);
+    if(filtering)
     {
-        float cutoff_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, eff_filter_cutoff01);
+        float cutoff_hz = cutoff_curve_.Hz(eff_filter_cutoff01, kFilterMinHz, kFilterMaxHz);
         // The LFO's Filter depth: up to 4 octaves either way, with the
         // fade. The depth glides over ~20 ms: the cutoff is set once a
         // block, so a knob step at the LFO's peak would jump it -- a pop.
@@ -719,9 +725,9 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
         filter_r_.SetFreq(cutoff_hz);
         filter_r_.SetRes(filter_res01_ * 0.9f);
     }
+    else
+        cutoff_curve_.Snap();
 
-    const float send       = reverb_send01_;
-    const float delay_send = delay_send01_;
     const bool  sine       = organ_;
     // A drawbar moved: rebuild the mixed wave into the idle buffer and
     // crossfade old -> new across this block (see BuildSineWave()).
@@ -789,8 +795,11 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
         // 40 is about 19 dB under 120.
         const float vn  = (float)v.velocity * (1.f / 127.f);
         const float vel = 1.f - vel_sens01_ * (1.f - vn * vn);
+        if(!sine)
+            v.osc.Render(g_ensemble_osc, size);
         for(size_t i0 = 0; i0 < size; i0 += kEnvStep)
         {
+            const float* osc    = g_ensemble_osc + i0;
             const size_t n      = size - i0 < (size_t)kEnvStep ? size - i0 : (size_t)kEnvStep;
             // env_last is the level actually played (velocity and the
             // LFO's Amp in it), so a change ramps across the step.
@@ -823,7 +832,7 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                 for(size_t j = 0; j < n; j++)
                 {
                     env += de;
-                    mix[j] += v.osc.Process() * env;
+                    mix[j] += osc[j] * env;
                 }
             }
             else if(!sine)
@@ -835,7 +844,7 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                 for(size_t j = 0; j < n; j++)
                 {
                     env += de;
-                    y += a * (v.osc.Process() - y);
+                    y += a * (osc[j] - y);
                     y2 += a * (y - y2);
                     mix[j] += y2 * env;
                 }
@@ -900,83 +909,22 @@ void EnsembleSynth::Process(size_t size, float* out_l, float* out_r, float* reve
         }
     }
 
-    for(size_t i = 0; i < size; i++)
+    // Shared Chorus -- ONE instance on the summed mix, not one per voice
+    // (see the class's own doc comment for the real measured reason).
+    // Stereo (see fast_chorus.h), then the filter on each side.
+    chorus_.ProcessBlock(g_ensemble_mix, out_l, out_r, size, chorus_depth_smoothed_, depth_target,
+                         depth_glide);
+    if(filtering)
     {
-        const float mix = g_ensemble_mix[i];
-
-        // Shared Chorus -- ONE instance on the summed mix, not one per
-        // voice (see the class's own doc comment for the real measured
-        // reason). Stereo (see fast_chorus.h).
-        // Set only while it is still gliding: once the glide settles the
-        // value stops changing.
-        const float depth_was = chorus_depth_smoothed_;
-        chorus_depth_smoothed_ += (depth_target - chorus_depth_smoothed_) * depth_glide;
-        if(chorus_depth_smoothed_ != depth_was)
-            chorus_.SetLfoDepth(chorus_depth_smoothed_);
-        float l, r;
-        chorus_.Process(mix, l, r);
-        const bool stereo = chorus_.GetStereo();
-
-        if(filter_mode_ != FilterMode::Off)
-        {
-            filter_.Process(l);
-            if(stereo)
-                filter_r_.Process(r);
-            switch(filter_mode_)
-            {
-                case FilterMode::LowPass: l = filter_.Low(); r = filter_r_.Low(); break;
-                case FilterMode::HighPass: l = filter_.High(); r = filter_r_.High(); break;
-                case FilterMode::BandPass: l = filter_.Band(); r = filter_r_.Band(); break;
-                default: break;
-            }
-            if(!stereo)
-                r = l;
-        }
-
-        // See IsLimiting()'s/GetPreLimiterLevel01()'s own comments --
-        // both read the PRE-limiter value, max(|l|,|r|) since the chorus
-        // is stereo. Same instant-attack/slow-release peak shape
-        // main.cpp's own meters use.
-        // Gain into the limiter (see SetGain01()) -- before the meter
-        // below, so the Mixer's clip indicator shows when it's pushed.
-        l *= gain_;
-        r *= gain_;
-        float pre_mag = fabsf(l) > fabsf(r) ? fabsf(l) : fabsf(r);
-        if(pre_mag > pre_limiter_level_)
-            pre_limiter_level_ = pre_mag;
-        else
-            pre_limiter_level_ -= pre_limiter_level_ * meter_release;
-        if(pre_mag >= kPreLimiterClipThreshold)
-            pre_limiter_clip_hold_ = kClipHoldSeconds;
-        else if(pre_limiter_clip_hold_ > 0.f)
-            pre_limiter_clip_hold_ -= inv_sr;
-
-        // Soft limiter -- same FastTanh()-as-safety-net convention every
-        // other engine here uses, on top of each voice's own fixed
-        // kVoiceGain margin (see that constant's own comment) rather
-        // than a separate post-sum headroom multiplier.
-        l = FastTanh(l) * eff_output_level_;
-        r = FastTanh(r) * eff_output_level_;
-
-        // Same equal-power pan law as every other channel (see
-        // pan_law.h), applied to this already-stereo pair.
-        float sl = l * pan_l_gain_;
-        float sr = r * pan_r_gain_;
-        float pk = fabsf(sl) > fabsf(sr) ? fabsf(sl) : fabsf(sr);
-        if(pk > block_peak)
-            block_peak = pk;
-        out_l[i] = sl;
-        out_r[i] = sr;
-        if(send > 0.f)
-        {
-            reverb_send_l[i] += sl * send;
-            reverb_send_r[i] += sr * send;
-        }
-        if(delay_send > 0.f)
-        {
-            delay_send_l[i] += sl * delay_send;
-            delay_send_r[i] += sr * delay_send;
-        }
+        FilterBlock(filter_, filter_fade_, out_l, size);
+        FilterBlock(filter_r_, filter_fade_, out_r, size);
     }
-    last_block_peak_ = block_peak;
+
+    // Gain (see SetGain01()), the meter read before the limiter, so the
+    // Mixer's clip indicator shows when it's pushed (see IsLimiting()),
+    // the limiter, Level and Pan (see pan_law.h) and the sends.
+    ramps_.Begin(gain_, eff_output_level_ * pan_l_gain_, eff_output_level_ * pan_r_gain_);
+    const OutputStage out = {out_l, out_r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r,
+                             reverb_send01_, delay_send01_, sample_rate_};
+    last_block_peak_ = out.Run(size, ramps_, pre_limiter_level_, pre_limiter_clip_hold_);
 }

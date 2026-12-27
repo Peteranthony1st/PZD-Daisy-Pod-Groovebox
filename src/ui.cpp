@@ -5181,7 +5181,7 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                     {
                         if(PickUpK1(k1))
                             sample_synth_->SetSustain01(k1);
-                        if(PickUpK2(k2))
+                        if(sample_synth_->UsesRelease() && PickUpK2(k2))
                             sample_synth_->SetRelease01(k2);
                     }
                     break;
@@ -13342,9 +13342,11 @@ void Ui::DrawSampleSynthScreen()
             // DrawAdsrShape() call -- all four stages shown together,
             // not just whichever pair the toggle currently targets.
             const int kBandTop = 22, kBandBottom = 44;
+            // A drum kit has no Release (see SampleSynth::UsesRelease()).
+            const bool rel = sample_synth_->UsesRelease();
             DrawAdsrShape(kBandTop, kBandBottom, sample_synth_->GetAttackSeconds(),
                           sample_synth_->GetDecaySeconds(), sample_synth_->GetSustain01(),
-                          sample_synth_->GetReleaseSeconds());
+                          rel ? sample_synth_->GetReleaseSeconds() : 0.f);
             if(!sample_synth_adsr_target_sr_)
             {
                 char a_val[8], d_val[8];
@@ -13362,12 +13364,12 @@ void Ui::DrawSampleSynthScreen()
                           (int)(sample_synth_->GetSustain01() * 100.f + 0.5f));
                 snprintf(r_val, sizeof(r_val), "%d%%",
                           (int)(sample_synth_->GetRelease01() * 100.f + 0.5f));
-                DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Sustain", s_val, r_val,
-                                 "Release");
+                DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Sustain", s_val, rel ? r_val : "",
+                                 rel ? "Release" : "");
             }
             DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
                              sample_synth_adsr_target_sr_ ? "AD" : "AD*", "", "",
-                             sample_synth_adsr_target_sr_ ? "SR*" : "SR");
+                             sample_synth_adsr_target_sr_ ? (rel ? "SR*" : "S*") : (rel ? "SR" : "S"));
             break;
         }
         case SampleSynthParamPage::Mix:

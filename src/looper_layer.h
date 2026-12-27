@@ -1,6 +1,7 @@
 #pragma once
 #include "daisy_seed.h"
 #include "layer_fx.h"
+#include "gain_ramp.h"
 #include "svf_setup.h"
 #include "daisysp.h"
 #include "tempo_clock.h"
@@ -60,15 +61,6 @@ enum class LayerState
     // precisely on a downbeat instead of whenever the button happened to
     // be pressed -- see OnRecordButtonLongPress()'s own comment.
     ArmedOverdubCountIn
-};
-
-enum class FilterMode
-{
-    Off,
-    LowPass,
-    HighPass,
-    BandPass,
-    kNumModes
 };
 
 // Shared filter-cutoff curve (log-ish taper) -- used by both the
@@ -361,7 +353,30 @@ struct LooperLayer
 
   private:
     void ApplyEffectParams(); // once per block, see looper_layer.cpp
-    void ProcessEffectsChain(float dry_l, float dry_r, float& out_l, float& out_r);
+
+    static constexpr size_t kMaxBlock = 64;
+    // Where a block goes.
+    struct Outputs
+    {
+        float *out_l, *out_r, *reverb_l, *reverb_r, *delay_l, *delay_r;
+        bool   filtering;
+
+        Outputs From(size_t i) const
+        {
+            return {out_l + i, out_r + i, reverb_l + i, reverb_r + i,
+                    delay_l + i, delay_r + i, filtering};
+        }
+    };
+    bool ProcessSteps(daisy::AudioHandle::InputBuffer in, size_t size,
+                      const TempoClock::TempoTick* ticks, TempoClock& tempo,
+                      float project_speed, float* work_l, float* work_r, const Outputs& to);
+    void ProcessLong(daisy::AudioHandle::InputBuffer in, daisy::AudioHandle::OutputBuffer out,
+                     daisy::AudioHandle::OutputBuffer reverb_send_out,
+                     daisy::AudioHandle::OutputBuffer delay_send_out, size_t size,
+                     const TempoClock::TempoTick* ticks, TempoClock& tempo, float project_speed);
+    void ReadLoop(float* l, float* r, size_t n, float speed);
+    void Render(float* l, float* r, size_t n, const Outputs& to);
+    void MeterFall(float seconds);
 
     float* buffer_l_ = nullptr;
     float* buffer_r_ = nullptr;
@@ -439,6 +454,8 @@ struct LooperLayer
     float volume_   = 1.f;
     float volume01_ = 1.f;  // raw 0..1 last passed to SetVolume01(), for save/restore
     float pan_      = 0.5f;
+    GainRamp ramp_l_, ramp_r_; // Volume x Pan, gliding (see gain_ramp.h)
+    bool     ramp_snap_ = true; // a scene's own volume starts at once
     float pan_seen_ = -1.f, pan_gain_l_ = 0.f, pan_gain_r_ = 0.f; // Process()'s cache of pan_'s gains
 
     FilterMode filter_mode_      = FilterMode::Off;
@@ -447,14 +464,17 @@ struct LooperLayer
     float      filter_res_       = 0.2f;
     float      filter_res01_     = 0.22f; // raw 0..1, for save/restore
     TptSvf filter_l_, filter_r_;
+    FilterFade filter_fade_;
+    float      filter_hz_now_ = 0.f; // on its way to filter_cutoff_hz_ (GlideHz())
 
-    // Drive and Tremolo, one per channel (see SetDrive01()).
+    // Drive and Tremolo (see SetDrive01() and layer_fx.h).
     float              drive01_      = 0.f;
+    float              drive_seen01_ = -1.f; // what fx_drive_ is set to
     float              drive_trim01_ = 0.5f;
     float              trem_depth01_ = 0.f;
     float              trem_rate01_  = 0.4f;
-    daisysp::Overdrive fx_drive_[2];
-    LayerTremolo       fx_tremolo_[2]; // layer_fx.h -- DaisySP's, minus sinf()
+    LayerDrive   fx_drive_;
+    LayerTremolo fx_tremolo_;
 
     float reverb_send_ = 0.f; // 0 = nothing sent to the shared reverb bus
     float delay_send_  = 0.f; // 0 = nothing sent to the shared delay bus

@@ -1,5 +1,6 @@
 #include <cstring>
 #include "pan_law.h"
+#include "gain_ramp.h"
 #include "profiler.h"
 #include "fast_math.h"
 #include "svf_setup.h"
@@ -195,7 +196,8 @@ SharedDelay::Bus DSY_SDRAM_BSS fx_delay;
 // reverb, summed) rather than per-layer, so it's a plain Svf pair
 // living in ordinary SRAM (tiny, no big internal buffer like the
 // per-layer effects above) instead of needing SDRAM placement.
-TptSvf fx_master_filter_l, fx_master_filter_r;
+TptSvf     fx_master_filter_l, fx_master_filter_r;
+FilterFade fx_master_filter_fade;
 
 // The MIDI-played granular voice (see granular_engine.h -- monophonic,
 // two overlapping-grain layers). Small enough (Grain/Adsr/Svf state, no
@@ -330,6 +332,7 @@ float g_grains_level  = 0.f;
 float g_dexed_level   = 0.f;
 float g_bypass_level  = 0.f;
 float g_master_level  = 0.f;
+GainRamp g_master_ramp; // Master Level, gliding (see gain_ramp.h)
 float g_grains_clip_hold = 0.f;
 float g_dexed_clip_hold  = 0.f;
 float g_bypass_clip_hold = 0.f;
@@ -1462,22 +1465,10 @@ static void UsbClockOut(uint32_t tick, uint32_t loop_ticks, bool running)
 // on; and the loop is trimmed onto the sender's position while the tempos
 // match. Returns the trim for the block's speed.
 volatile bool g_clock_receiving = false; // for Global:Tempo's EXT
-static float FollowMidiClock(float project_speed)
+// The following itself: out of line, and so out of ITCM, as it's once a
+// block and only with Clock External.
+__attribute__((noinline)) static float FollowExternal(ClockFollow& follow, float project_speed)
 {
-    static ClockFollow follow;
-    static bool        was_ext = false;
-    const bool         ext     = ui.IsClockExternal();
-    if(ext != was_ext)
-    {
-        was_ext = ext;
-        follow.Reset();
-        g_ext_stopped = false;
-    }
-    if(!ext)
-    {
-        g_clock_receiving = false;
-        return 1.f;
-    }
     bool recording = false;
     for(int L = 0; L < kNumLayers; L++)
     {
@@ -1535,6 +1526,25 @@ static float FollowMidiClock(float project_speed)
         tempo.SetPhaseToPosition(target);
     }
     return o.trim;
+}
+
+static float FollowMidiClock(float project_speed)
+{
+    static ClockFollow follow;
+    static bool        was_ext = false;
+    const bool         ext     = ui.IsClockExternal();
+    if(ext != was_ext)
+    {
+        was_ext = ext;
+        follow.Reset();
+        g_ext_stopped = false;
+    }
+    if(!ext)
+    {
+        g_clock_receiving = false;
+        return 1.f;
+    }
+    return FollowExternal(follow, project_speed);
 }
 
 // The codec's DMA buffers sit in a deliberately non-cacheable RAM region
@@ -2190,7 +2200,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         out[1][i] += gran_r[i] + dexed_r[i] + ensemble_r[i] + samp_r[i];
     }
 
-    const float mv           = ui.GetMasterVolume();
+    GainRamp    master_gain  = g_master_ramp;
+    master_gain.Begin(ui.GetMasterVolume());
     const bool  byp          = ui.IsBypassed();
     const float bypass_gain  = ui.GetBypassGain();
     const float bypass_reverb_send01 = ui.GetBypassReverbSend01();
@@ -2210,7 +2221,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         EqualPowerPan(bypass_pan01, &bypass_pan_l, &bypass_pan_r); // see pan_law.h
         bypass_pan_seen = bypass_pan01;
     }
-    const FilterMode mfilt_mode = ui.GetMasterFilterMode();
+    const bool mfilt_on = fx_master_filter_fade.Begin(ui.GetMasterFilterMode(), size, fx_master_filter_l,
+                                                      fx_master_filter_r);
 
     // Block-rate controls (matches LooperLayer's own per-layer filter
     // curve -- kFilterMinHz/kFilterMaxHz in looper_layer.h -- so the
@@ -2229,6 +2241,9 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
                    : mfilt_cutoff > nyquist_guard ? nyquist_guard
                                                    : mfilt_cutoff;
     float mfilt_res = ui.GetMasterFilterResonance01() * 0.9f;
+    static float mfilt_now = 0.f; // on its way there after a jump
+    mfilt_now    = GlideHz(mfilt_on ? mfilt_now : 0.f, mfilt_cutoff);
+    mfilt_cutoff = mfilt_now;
     fx_master_filter_l.SetFreq(mfilt_cutoff);
     fx_master_filter_l.SetRes(mfilt_res);
     fx_master_filter_r.SetFreq(mfilt_cutoff);
@@ -2239,7 +2254,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // replacing what used to be an independent SetFeedback() per layer.
     // "Size" is the direct continuation of this same knob/field; it maps
     // straight onto the Dattorro engine's own Decay parameter.
-    fx_reverb_shared.SetDecay01(ui.GetReverbSize01());
+    fx_reverb_shared.GlideDecay01(ui.GetReverbSize01());
     // The other 6 DattorroReverb parameters -- Global:Reverb Tone/
     // Diffusion (see Ui::GetReverbPreDelay01() and friends).
     fx_reverb_shared.SetPreDelay01(ui.GetReverbPreDelay01());
@@ -2280,8 +2295,13 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // reading 0% -- matching that same display-rounding threshold here
     // instead keeps "shows 0% on screen" and "is actually bypassed"
     // perfectly in sync.
-    const bool reverb_bypassed = ui.GetReverbSize01() < 0.005f;
-    const bool delay_bypassed  = SharedDelay::IsOff(ui.GetDelaySettings().time01);
+    // It fades out first (and back in) over ~10 ms, so turning Size to 0
+    // under a ringing tail doesn't click.
+    static GainRamp reverb_wet;
+    const bool      reverb_off = ui.GetReverbSize01() < 0.005f;
+    reverb_wet.Begin(reverb_off ? 0.f : 1.f);
+    const bool reverb_bypassed = reverb_off && reverb_wet.now == 0.f;
+    const bool delay_bypassed  = !fx_delay.Running(); // Off, and faded out
     // Bypass's duck, on its dry signal and its sends alike.
     const bool byp_ducked = DuckGain(Duck::kByp, size);
     // Live FX's tempo for this block: g_seq_tick is where the block ends.
@@ -2347,8 +2367,9 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             fx_reverb_shared.Process(reverb_send_l[i], reverb_send_r[i], &rev_wet_l,
                                        &rev_wet_r);
             prof[Prof::kReverb] += Prof::Now() - t0;
-            out[0][i] += rev_wet_l;
-            out[1][i] += rev_wet_r;
+            const float wet = reverb_wet.Next();
+            out[0][i] += rev_wet_l * wet;
+            out[1][i] += rev_wet_r * wet;
         }
 
         if(byp)
@@ -2402,11 +2423,13 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         // reverb, and the bypass monitor) but deliberately AFTER this
         // point so the metronome click below stays unfiltered and
         // stays clearly audible regardless of the filter setting.
-        if(mfilt_mode != FilterMode::Off)
+        if(fx_master_filter_fade.fading)
+            fx_master_filter_fade.Process(fx_master_filter_l, fx_master_filter_r, out[0][i], out[1][i]);
+        else if(mfilt_on)
         {
             fx_master_filter_l.Process(out[0][i]);
             fx_master_filter_r.Process(out[1][i]);
-            switch(mfilt_mode)
+            switch(fx_master_filter_fade.to)
             {
                 case FilterMode::LowPass:
                     out[0][i] = fx_master_filter_l.Low();
@@ -2429,6 +2452,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         g_live_fx.Process(out[0][i], out[1][i]);
 
         // A live export takes the mix before the metronome's click.
+        const float mv     = master_gain.Next();
         const float live_l = out[0][i] * mv, live_r = out[1][i] * mv;
         out[0][i] = (out[0][i] + click[i]) * mv;
         out[1][i] = (out[1][i] + click[i]) * mv;
@@ -2484,6 +2508,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             }
         }
     }
+
+    g_master_ramp = master_gain;
 
     const bool mute_out = g_live_export.mute; // a song export: silent while it records
     for(size_t i = 0; i < size; i++)

@@ -15,7 +15,7 @@ FLAGS = -std=gnu++17 -O1 -g -fno-omit-frame-pointer -ftrivial-auto-var-init=zero
 FW    = ui ui_supersaw ui_lfo ui_midicc ui_graphics font_tomthumb performance_store looper_layer \
         tempo_clock granular_engine dexed_synth dexed_sysex dexed_factory_data \
         dattorro_reverb ensemble_synth ensemble_factory_data supersaw_synth sample_synth \
-        sequencer arpeggiator
+        sequencer arpeggiator gain_ramp output_stage string_bank envelope
 MSFA  = exp2 freqlut sin fm_op_kernel fm_core env pitchenv lfo porta dx7note EngineMsfa
 DSP   = $(shell find $(SRC)/DaisySP/Source $(SRC)/DaisySP/DaisySP-LGPL/Source -name '*.cpp')
 OBJ   = $(addprefix obj/fw_,$(addsuffix .o,$(FW))) $(addprefix obj/msfa_,$(addsuffix .o,$(MSFA))) \

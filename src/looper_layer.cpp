@@ -3,6 +3,7 @@
 volatile bool LooperLayer::undo_backup_blocked_ = false;
 #include "pan_law.h"
 #include "svf_setup.h"
+#include "output_stage.h"
 #include "itcm.h"
 #include <math.h>
 #include <cstring>
@@ -52,11 +53,8 @@ void LooperLayer::Init(float*           buf_l,
     filter_l_.Init(sample_rate_);
     filter_r_.Init(sample_rate_);
 
-    for(int ch = 0; ch < 2; ch++)
-    {
-        fx_drive_[ch].Init();
-        fx_tremolo_[ch].Init(sample_rate_);
-    }
+    drive_seen01_ = -1.f; // sets Drive in the first block
+    fx_tremolo_.Init(sample_rate_);
 
     Reset();
 }
@@ -165,7 +163,8 @@ void LooperLayer::OnRecordButtonReleased()
 
 // --- Continuous controls --------------------------------------------------
 
-void LooperLayer::ApplySceneNow(bool play, float volume01)
+// Out of line, and so out of ITCM: once per scene change.
+__attribute__((noinline)) void LooperLayer::ApplySceneNow(bool play, float volume01)
 {
     scene_play_ = 0;
     if(play && state_ == LayerState::Paused)
@@ -173,7 +172,10 @@ void LooperLayer::ApplySceneNow(bool play, float volume01)
     else if(!play && state_ == LayerState::Playing)
         state_ = LayerState::Paused;
     if(volume01 >= 0.f)
+    {
         SetVolume01(volume01);
+        ramp_snap_ = true;
+    }
 }
 
 void LooperLayer::SetVolume01(float v)
@@ -342,37 +344,148 @@ void LooperLayer::RestoreFromBackup(const float* backup_l, const float* backup_r
 // --- Effects chain --------------------------------------------------------
 
 // Effect settings only change between blocks (knob moves land via the
-// UI), so they're applied once per block (from Process()) rather than
-// before every sample -- DaisySP's Drive setter does real maths.
+// UI), so they're applied once per block, and Drive's, which take real
+// maths, only when the knob has moved.
 void LooperLayer::ApplyEffectParams()
 {
-    for(int ch = 0; ch < 2; ch++)
+    if(drive01_ != drive_seen01_)
     {
-        fx_drive_[ch].SetDrive(drive01_);
-        fx_tremolo_[ch].SetFreq(TremoloHz(trem_rate01_));
-        fx_tremolo_[ch].SetDepth(trem_depth01_);
+        drive_seen01_ = drive01_;
+        fx_drive_.SetDrive(drive01_);
     }
+    if(trem_depth01_ <= 0.f)
+        return; // off: Render() skips it
+    fx_tremolo_.SetFreq(TremoloHz(trem_rate01_));
+    fx_tremolo_.SetDepth(trem_depth01_);
 }
 
-// Per sample: Drive, then Tremolo, each skipped while it's off.
-DSY_ITCM_TEXT
-void LooperLayer::ProcessEffectsChain(float dry_l, float dry_r, float& out_l, float& out_r)
+namespace
 {
-    out_l = dry_l;
-    out_r = dry_r;
+inline void AddTo(const float* __restrict in, float* __restrict bus, float g, size_t n)
+{
+    for(size_t i = 0; i < n; i++)
+        bus[i] += in[i] * g;
+}
+} // namespace
+
+// The loop's audio from here on, n samples of it, in place: the meter,
+// Filter, Drive, Tremolo, Volume x Pan, and out to the mix and the sends.
+DSY_ITCM_TEXT __attribute__((noinline))
+void LooperLayer::Render(float* __restrict l, float* __restrict r, size_t n, const Outputs& to)
+{
+    float peak = 0.f;
+    for(size_t i = 0; i < n; i++)
+    {
+        const float m = __builtin_fabsf(l[i]);
+        peak          = m > peak ? m : peak;
+    }
+    const float seconds = (float)n / sample_rate_;
+    MeterFall(seconds);
+    if(peak > meter_)
+        meter_ = peak;
+    if(peak >= kClipThreshold)
+        clip_hold_ = kClipHoldSeconds;
+
+    if(to.filtering)
+    {
+        FilterBlock(filter_l_, filter_fade_, l, n);
+        FilterBlock(filter_r_, filter_fade_, r, n);
+    }
     if(drive01_ > 0.f)
     {
         const float trim  = drive_trim01_ >= 0.5f ? 1.f + (drive_trim01_ - 0.5f) * 2.f
                                                   : drive_trim01_ * 2.f;
         const float blend = drive01_ * 20.f < 1.f ? drive01_ * 20.f : 1.f;
-        out_l += (fx_drive_[0].Process(dry_l) * trim - dry_l) * blend;
-        out_r += (fx_drive_[1].Process(dry_r) * trim - dry_r) * blend;
+        fx_drive_.Process(l, r, n, 1.f - blend, trim * blend);
     }
     if(trem_depth01_ > 0.f)
+        fx_tremolo_.Process(l, r, n);
+
+    float       gl = ramp_l_.now, gr = ramp_r_.now;
+    const float dl = ramp_l_.step, dr = ramp_r_.step;
+    float* __restrict ol = to.out_l;
+    float* __restrict or_ = to.out_r;
+    for(size_t i = 0; i < n; i++)
     {
-        out_l = fx_tremolo_[0].Process(out_l);
-        out_r = fx_tremolo_[1].Process(out_r);
+        gl += dl;
+        gr += dr;
+        const float a = l[i] * gl, b = r[i] * gr;
+        l[i] = a;
+        r[i] = b;
+        ol[i] += a;
+        or_[i] += b;
     }
+    ramp_l_.now = gl;
+    ramp_r_.now = gr;
+
+    // Only accumulate when there's an actual send. After Volume and Pan, so
+    // the reverb and delay return stays where the loop is in the mix.
+    if(reverb_send_ > 0.f)
+    {
+        AddTo(l, to.reverb_l, reverb_send_, n);
+        AddTo(r, to.reverb_r, reverb_send_, n);
+    }
+    if(delay_send_ > 0.f)
+    {
+        AddTo(l, to.delay_l, delay_send_, n);
+        AddTo(r, to.delay_r, delay_send_, n);
+    }
+}
+
+// The peak meter's release, and the clip light's.
+inline void LooperLayer::MeterFall(float seconds)
+{
+    meter_ -= meter_ * seconds * (1.f / kMeterReleaseSeconds);
+    if(clip_hold_ > 0.f)
+        clip_hold_ -= seconds;
+}
+
+// The next n samples of the loop as it plays, interpolated at the project's
+// speed, moving play_pos_ on.
+inline void LooperLayer::ReadLoop(float* __restrict l, float* __restrict r, size_t n, float speed)
+{
+    const size_t len = record_len_;
+    if(speed == 1.f && play_pos_ == (float)(size_t)play_pos_)
+    {
+        // At the speed it was recorded: straight copies, up to the loop point.
+        size_t pos = (size_t)play_pos_;
+        while(n > 0)
+        {
+            const size_t left = len - pos, k = n < left ? n : left;
+            const float* bl = buffer_l_ + pos;
+            const float* br = buffer_r_ + pos;
+            for(size_t i = 0; i < k; i++)
+                l[i] = bl[i];
+            for(size_t i = 0; i < k; i++)
+                r[i] = br[i];
+            l += k;
+            r += k;
+            n -= k;
+            pos += k;
+            if(pos >= len)
+                pos = 0;
+        }
+        play_pos_ = (float)pos;
+        return;
+    }
+    const float  flen = (float)len;
+    const float* bl   = buffer_l_;
+    const float* br   = buffer_r_;
+    float        pos  = play_pos_;
+    for(size_t i = 0; i < n; i++)
+    {
+        const size_t a    = (size_t)pos;
+        const size_t b    = a + 1 < len ? a + 1 : 0;
+        const float  frac = pos - (float)a;
+        l[i]              = bl[a] * (1.f - frac) + bl[b] * frac;
+        r[i]              = br[a] * (1.f - frac) + br[b] * frac;
+        pos += speed;
+        while(pos >= flen)
+            pos -= flen;
+        while(pos < 0.f)
+            pos += flen;
+    }
+    play_pos_ = pos;
 }
 
 // --- Audio ------------------------------------------------------------
@@ -387,6 +500,8 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
                           TempoClock&                  tempo,
                           float                        project_speed)
 {
+    if(size > kMaxBlock) // Export, thousands at a time
+        return ProcessLong(in, out, reverb_send_out, delay_send_out, size, ticks, tempo, project_speed);
     // The pan's gains (a sinf and a cosf) only when it moves.
     if(pan_ != pan_seen_)
     {
@@ -400,32 +515,107 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
     // every sample -- filter coefficients (a tanf and powf per channel),
     // effect settings, and the constants the meter/clip/fade steps divide by.
     ApplyEffectParams();
-    if(filter_mode_ != FilterMode::Off)
+    const bool filtering = filter_fade_.Begin(filter_mode_, size, filter_l_, filter_r_);
+    if(filtering)
     {
-        float cutoff = Clampf(filter_cutoff_hz_, kFilterMinHz, sample_rate_ / 3.f - 1.f);
-        filter_l_.SetFreq(cutoff);
+        filter_hz_now_ = GlideHz(filter_hz_now_, Clampf(filter_cutoff_hz_, kFilterMinHz, sample_rate_ / 3.f - 1.f));
+        filter_l_.SetFreq(filter_hz_now_);
         filter_l_.SetRes(filter_res_);
-        filter_r_.SetFreq(cutoff);
+        filter_r_.SetFreq(filter_hz_now_);
         filter_r_.SetRes(filter_res_);
     }
+    else
+        filter_hz_now_ = 0.f;
+    const float gain_l = volume_ * panL;
+    const float gain_r = volume_ * panR;
+    if(ramp_snap_)
+    {
+        ramp_l_.Snap(gain_l);
+        ramp_r_.Snap(gain_r);
+        ramp_snap_ = false;
+    }
+    ramp_l_.Begin(gain_l);
+    ramp_r_.Begin(gain_r);
+    const Outputs to = {out[0], out[1], reverb_send_out[0], reverb_send_out[1],
+                        delay_send_out[0], delay_send_out[1], filtering};
+    float work_l[kMaxBlock], work_r[kMaxBlock];
+
+    // The ordinary case, a loop playing or paused for the whole block.
+    // Everything else goes a sample at a time.
+    const bool playing = state_ == LayerState::Playing;
+    bool       scene   = false; // changing in this block
+    if(scene_play_ != 0)
+        for(size_t i = 0; i < size; i++)
+            scene |= ticks[i].loop_start;
+    if(record_len_ > 0 && !scene
+       && ((playing && !freeze_active_) || state_ == LayerState::Paused))
+    {
+        if(playing)
+        {
+            ReadLoop(work_l, work_r, size, project_speed);
+            Render(work_l, work_r, size, to);
+            return;
+        }
+        // Paused keeps its place on the beat grid with the other tracks.
+        MeterFall((float)size / sample_rate_);
+        const float flen = (float)record_len_;
+        for(size_t i = 0; i < size; i++)
+        {
+            play_pos_ += project_speed;
+            while(play_pos_ >= flen)
+                play_pos_ -= flen;
+            while(play_pos_ < 0.f)
+                play_pos_ += flen;
+        }
+    }
+    else if(ProcessSteps(in, size, ticks, tempo, project_speed, work_l, work_r, to))
+        return;
+    // Silent all block: be at the setting when it's next heard.
+    ramp_l_.Snap(gain_l);
+    ramp_r_.Snap(gain_r);
+}
+
+// Process() for more than a block, a block at a time.
+__attribute__((noinline))
+void LooperLayer::ProcessLong(AudioHandle::InputBuffer     in,
+                              AudioHandle::OutputBuffer    out,
+                              AudioHandle::OutputBuffer    reverb_send_out,
+                              AudioHandle::OutputBuffer    delay_send_out,
+                              size_t                       size,
+                              const TempoClock::TempoTick* ticks,
+                              TempoClock&                  tempo,
+                              float                        project_speed)
+{
+    for(size_t i = 0; i < size; i += kMaxBlock)
+    {
+        const float* const in_i[2]  = {in[0] + i, in[1] + i};
+        float*             out_i[2] = {out[0] + i, out[1] + i};
+        float*             rev_i[2] = {reverb_send_out[0] + i, reverb_send_out[1] + i};
+        float*             dly_i[2] = {delay_send_out[0] + i, delay_send_out[1] + i};
+        Process(in_i, out_i, rev_i, dly_i, size - i < kMaxBlock ? size - i : kMaxBlock, ticks + i, tempo,
+                project_speed);
+    }
+}
+
+// A block a sample at a time: recording, overdubbing, their count-ins,
+// Freeze and a scene change. What's to be heard is gathered in work_l/r and
+// goes through Render() in one run (more if it stops and starts). True if
+// any of it was heard.
+__attribute__((noinline))
+bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
+                               size_t                       size,
+                               const TempoClock::TempoTick* ticks,
+                               TempoClock&                  tempo,
+                               float                        project_speed,
+                               float*                       work_l,
+                               float*                       work_r,
+                               const Outputs&               to)
+{
+    if(state_ == LayerState::Empty && scene_play_ == 0)
+        return false;
     const float meter_release = 1.f / (kMeterReleaseSeconds * sample_rate_);
     const float clip_step     = 1.f / sample_rate_;
-    const float gain_l        = volume_ * panL;
-    const float gain_r        = volume_ * panR;
-    const float rev_l         = gain_l * reverb_send_;
-    const float rev_r         = gain_r * reverb_send_;
-    const float dly_l         = gain_l * delay_send_;
-    const float dly_r         = gain_r * delay_send_;
-    const bool  to_reverb     = reverb_send_ > 0.f;
-    const bool  to_delay      = delay_send_ > 0.f;
-    // __restrict: writing audio can't change this layer's own state, so
-    // the compiler may keep that state in registers across the loop.
-    float* __restrict out_l   = out[0];
-    float* __restrict out_r   = out[1];
-    float* __restrict rsend_l = reverb_send_out[0];
-    float* __restrict rsend_r = reverb_send_out[1];
-    float* __restrict dsend_l = delay_send_out[0];
-    float* __restrict dsend_r = delay_send_out[1];
+    size_t      run = 0, run_end = 0; // the samples waiting for Render()
 
     for(size_t i = 0; i < size; i++)
     {
@@ -706,67 +896,15 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
                     raw_r = buffer_r_[idx0] * (1.f - frac) + buffer_r_[idx1] * frac;
                 }
 
-                float mag_raw_l = fabsf(raw_l);
-                if(mag_raw_l > meter_)
-                    meter_ = mag_raw_l;
-                else
-                    meter_ -= meter_ * meter_release;
-                if(mag_raw_l >= kClipThreshold)
-                    clip_hold_ = kClipHoldSeconds;
-                else if(clip_hold_ > 0.f)
-                    clip_hold_ -= clip_step;
-
-
-                float filtered_l = raw_l;
-                float filtered_r = raw_r;
-                if(filter_mode_ != FilterMode::Off)
+                if(run_end != i)
                 {
-                    // Coefficients were set once for the block, above.
-                    filter_l_.Process(raw_l);
-                    filter_r_.Process(raw_r);
-                    switch(filter_mode_)
-                    {
-                        case FilterMode::LowPass:
-                            filtered_l = filter_l_.Low();
-                            filtered_r = filter_r_.Low();
-                            break;
-                        case FilterMode::HighPass:
-                            filtered_l = filter_l_.High();
-                            filtered_r = filter_r_.High();
-                            break;
-                        case FilterMode::BandPass:
-                            filtered_l = filter_l_.Band();
-                            filtered_r = filter_r_.Band();
-                            break;
-                        default: break;
-                    }
+                    if(run_end > run)
+                        Render(work_l + run, work_r + run, run_end - run, to.From(run));
+                    run = i;
                 }
-
-                float fx_l, fx_r;
-                ProcessEffectsChain(filtered_l, filtered_r, fx_l, fx_r);
-
-                out_l[i] += fx_l * gain_l;
-                out_r[i] += fx_r * gain_r;
-
-                // Add this layer's Send-scaled contribution to the ONE
-                // shared reverb bus (main.cpp runs the actual ReverbSc
-                // once per sample, after every layer's Process() call --
-                // see AudioCallback()) -- same pan so the eventual return
-                // stays spatially consistent with this layer's dry mix.
-                // Only accumulate when there's an actual send, same
-                // "don't pay for it if it's not used" rule as before.
-                if(to_reverb)
-                {
-                    rsend_l[i] += fx_l * rev_l;
-                    rsend_r[i] += fx_r * rev_r;
-                }
-                // Same idea, into the shared delay bus (see
-                // SetDelaySend01()'s own comment).
-                if(to_delay)
-                {
-                    dsend_l[i] += fx_l * dly_l;
-                    dsend_r[i] += fx_r * dly_r;
-                }
+                run_end   = i + 1;
+                work_l[i] = raw_l;
+                work_r[i] = raw_r;
             }
             else
             {
@@ -790,4 +928,7 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
             }
         }
     }
+    if(run_end > run)
+        Render(work_l + run, work_r + run, run_end - run, to.From(run));
+    return run_end > 0;
 }

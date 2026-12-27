@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 // The Ensemble's, Organ's and Supersaw's chorus: daisysp::Chorus's own maths
@@ -70,6 +71,59 @@ class FastChorus
         r = Voice(in, line_r_, w, -lfo_phase_) * 0.5f; // the left's level
     }
 
+    // A whole block, the same sound with the state kept in registers.
+    // depth is the caller's own, gliding to depth_to by `glide` of what's
+    // left each sample.
+    inline void ProcessBlock(const float* __restrict in, float* __restrict l,
+                             float* __restrict r, size_t n, float& depth, float depth_to,
+                             float glide)
+    {
+        // Settled: a step no longer changes it.
+        const bool  gliding = depth + (depth_to - depth) * glide != depth;
+        const float delay = delay_, fb = feedback_;
+        const bool  stereo = stereo_;
+        float       amp = lfo_amp_, phase = lfo_phase_, inc = lfo_freq_, dep = depth;
+        uint32_t    w = write_;
+        for(size_t i = 0; i < n; i++)
+        {
+            if(gliding)
+            {
+                dep += (depth_to - dep) * glide;
+                amp = (dep < 0.f ? 0.f : (dep > 0.93f ? 0.93f : dep)) * delay;
+            }
+            phase += inc;
+            if(phase > 1.f)
+            {
+                phase = 2.f - phase;
+                inc   = -inc;
+            }
+            else if(phase < -1.f)
+            {
+                phase = -2.f - phase;
+                inc   = -inc;
+            }
+            const float x   = in[i];
+            const float off = phase * amp;
+            const float yl  = Tap(line_, w, delay + off);
+            line_[w]        = x + yl * fb;
+            l[i]            = (x + yl) * 0.25f; // see Process(): / 2, and / 2
+            if(stereo)
+            {
+                const float yr = Tap(line_r_, w, delay - off);
+                line_r_[w]     = x + yr * fb;
+                r[i]           = (x + yr) * 0.25f;
+            }
+            else
+                r[i] = l[i];
+            w = w == 0 ? kLength - 1 : w - 1;
+        }
+        lfo_amp_ = amp;
+        lfo_phase_ = phase;
+        lfo_freq_  = inc;
+        write_     = w;
+        depth      = dep;
+    }
+
     // One sample in, the mono chorus out.
     inline float Process(float in)
     {
@@ -93,6 +147,20 @@ class FastChorus
 
   private:
     static constexpr int kLength = 2400; // 50 ms at 48 kHz, as daisysp's
+
+    // The line d samples back from w. d stays well inside it: at most
+    // (1 + 0.93) x the 6 ms delay.
+    static inline float Tap(const float* line, uint32_t w, float d)
+    {
+        const uint32_t di   = (uint32_t)(int32_t)d;
+        const float    frac = d - (float)(int32_t)di;
+        uint32_t       r0   = w + di;
+        if(r0 >= (uint32_t)kLength)
+            r0 -= kLength;
+        const uint32_t r1 = r0 + 1 == (uint32_t)kLength ? 0 : r0 + 1;
+        const float    a  = line[r0];
+        return a + (line[r1] - a) * frac;
+    }
 
     // One delay voice at LFO position phase, writing at w: (in + out) / 2.
     inline float Voice(float in, float* line, uint32_t w, float phase)

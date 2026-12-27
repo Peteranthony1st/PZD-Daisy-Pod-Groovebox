@@ -1,4 +1,6 @@
 #include "sample_synth.h"
+#include "output_stage.h"
+#include <algorithm>
 #include "fast_math.h"
 #include "pan_law.h"
 #include "svf_setup.h"
@@ -8,8 +10,13 @@
 
 // Process()'s per-block scratch (both SampleSynth engines take turns).
 static float g_smp_pitch[SampleSynth::kMaxProcessBlock];
+// One voice's envelope for the block.
+static float DSY_DTCM_BSS g_smp_env[SampleSynth::kMaxProcessBlock];
 static float g_smp_mix_l[SampleSynth::kMaxProcessBlock];
 static float g_smp_mix_r[SampleSynth::kMaxProcessBlock];
+// The stretch of a sample one voice is reading, for Process()'s direct loop.
+static constexpr int kSmpSpan = 264;
+static float g_smp_span[2][kSmpSpan];
 
 void SampleSynth::Init(float sample_rate)
 {
@@ -176,7 +183,7 @@ void SampleSynth::NoteOn(uint8_t note, uint8_t velocity)
                      ? powf(2.f, ((float)note - (float)s.root_note
                                    + (float)s.pitch_offset_semis) / 12.f)
                      : powf(2.f, (float)s.pitch_offset_semis / 12.f);
-    v.adsr.Retrigger(false);
+    v.adsr.Retrigger();
     if(!s.chromatic && mono_choke_)
     {
         // See SampleSynthPresetData::mono_choke's own comment -- a new
@@ -281,14 +288,11 @@ void SampleSynth::SetModWheel01(float v01)
     mod_wheel01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01);
 }
 
-// Called once per active voice per sample from Process() (itself ITCM) --
-// same real-time-call-graph reasoning as every other ITCM tag in this
-// project (see itcm.h's own comment). This one was missed when Process()
-// itself was tagged -- a real, standalone out-of-line function (confirmed
-// in the link map, not inlined), so every call was crossing out to
-// QSPIFLASH for the actual per-voice sample read/interpolation/pitch
-// advance, once per active voice, every single sample.
-DSY_ITCM_TEXT
+// One sample of a voice, with every check: for what Process()'s two direct
+// loops leave -- the first and last frames of a sample, a one-shot's end
+// fade, and the mod wheel's vibrato. Out of ITCM and out of line on
+// purpose: ITCM is nearly full, and the direct loops do most of the work.
+__attribute__((noinline))
 void SampleSynth::RenderVoice(Voice& v, float& out_l, float& out_r, float pitch_mult)
 {
     if(v.slot < 0)
@@ -304,7 +308,7 @@ void SampleSynth::RenderVoice(Voice& v, float& out_l, float& out_r, float pitch_
     }
 
     int   idx1 = (int)v.read_pos;
-    float frac = v.read_pos - (float)idx1;
+    float frac = (float)(v.read_pos - (double)idx1);
     if(idx1 < 0)
     {
         idx1 = 0;
@@ -356,11 +360,11 @@ void SampleSynth::RenderVoice(Voice& v, float& out_l, float& out_r, float pitch_
     // Global pitch bend/vibrato multiplier, recomputed once per sample
     // in Process() -- see SetPitchBend14bit()/SetModWheel01()'s own
     // comments.
-    v.read_pos += v.read_inc * pitch_mult;
-    if(v.read_pos >= (float)s.len)
-        v.read_pos = (float)s.len - 1.f;
-    else if(v.read_pos < 0.f)
-        v.read_pos = 0.f;
+    v.read_pos += (double)(v.read_inc * pitch_mult);
+    if(v.read_pos >= (double)s.len)
+        v.read_pos = (double)(s.len - 1);
+    else if(v.read_pos < 0.0)
+        v.read_pos = 0.0;
 }
 
 void SampleSynth::PlayPreview()
@@ -475,11 +479,16 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
                 pre_limiter_level_ = 0.f;
             if(pre_limiter_clip_hold_ > 0.f)
                 pre_limiter_clip_hold_ -= inv_sr * (float)size;
+            ramps_.Snap(output_level_ * gain_, pan_l_gain_, pan_r_gain_);
+            filter_fade_.Snap(filter_mode_, filter_l_, filter_r_);
+            cutoff_curve_.Snap();
             return;
         }
     }
-    float block_peak = 0.f;
-    float cutoff_hz = kFilterMinHz * powf(kFilterMaxHz / kFilterMinHz, filter_cutoff01_);
+    const bool filtering = filter_fade_.Begin(filter_mode_, size, filter_l_, filter_r_);
+    if(!filtering)
+        cutoff_curve_.Snap();
+    float cutoff_hz = cutoff_curve_.Hz(filter_cutoff01_, kFilterMinHz, kFilterMaxHz);
     float nyquist_guard = sample_rate_ / 3.f - 1.f;
     cutoff_hz = cutoff_hz < kFilterMinHz ? kFilterMinHz
                 : cutoff_hz > nyquist_guard ? nyquist_guard
@@ -489,8 +498,6 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
     filter_r_.SetFreq(cutoff_hz);
     filter_r_.SetRes(filter_res01_ * 0.9f);
 
-    const float send       = reverb_send01_;
-    const float delay_send = delay_send01_;
 
     if(size > kMaxProcessBlock)
         size = kMaxProcessBlock;
@@ -571,8 +578,112 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
         // the fixed kOneShotTailFadeSamples duration.
         const float window = OneShotFadeWindow(vs.len);
         const float end    = (float)vs.len - 1.f;
-        for(size_t i = 0; i < size; i++)
+
+        // A pad at its own pitch, no bend or vibrato: most drum hits. The
+        // samples go straight through, with everything that can't change
+        // within the block worked out once, up to where the end's fade
+        // starts -- the loop below does that, and every other case. The
+        // same output, for a fraction of the work.
+        size_t    from = 0;
+        const int p0   = (int)v.read_pos;
+        if(one_shot && vs.pcm_l && v.read_inc == 1.f && pitch_bend_rate_ == 1.f && mod_wheel01_ <= 0.f
+           && (double)p0 == v.read_pos && p0 >= 0)
         {
+            // The last sample played is len - 2 (see `end`).
+            const int whole = std::min((int)((float)vs.len - window), (int)vs.len - 1) - p0;
+            const size_t n  = whole <= 0 ? 0 : std::min((size_t)whole, size);
+            const int16_t* const pl = vs.pcm_l + p0;
+            const int16_t* const pr = vs.mono || !vs.pcm_r ? pl : vs.pcm_r + p0;
+            const float level       = vs.volume01 * v.vel_gain * (1.f / 32768.f);
+            v.adsr.Render(g_smp_env, n, true);
+            for(; from < n; from++)
+            {
+                const float g = g_smp_env[from] * level;
+                g_smp_mix_l[from] += (float)pl[from] * g;
+                g_smp_mix_r[from] += (float)pr[from] * g;
+            }
+            v.read_pos = (double)(p0 + (int)n);
+            if(n > 0 && v.read_pos >= end)
+            {
+                v.slot      = -1; // played out, as below
+                v.held_note = -1;
+                continue;
+            }
+        }
+
+        // Any other pitch, the wheel's vibrato apart: the stretch of source
+        // the block needs is copied out once (each frame converted once,
+        // not once for every curve it's part of), then the same curve as
+        // RenderVoice() runs over the copy with none of its checks. One
+        // frame in from the start, and clear of the end and a one-shot's
+        // end fade -- the general loop does those.
+        const float  inc     = v.read_inc * pitch_bend_rate_;
+        const bool   steady  = mod_wheel01_ <= 0.f && inc < 16.f;
+        const double run_end = (double)vs.len - (double)(one_shot && window > 3.f ? window : 3.f);
+
+        for(size_t i = from; i < size; i++)
+        {
+            if(steady && v.read_pos >= 1.0 && v.read_pos < run_end)
+            {
+                const float room = (float)(run_end - v.read_pos) / inc;
+                const float most = (float)(kSmpSpan - 5) / inc;
+                const float lim  = room < most ? room : most;
+                const size_t n   = lim >= (float)(size - i) ? size - i : (size_t)lim;
+                if(n > 0)
+                {
+                    constexpr float kOne  = 1048576.f; // 20 bits of fraction
+                    const int       idx   = (int)v.read_pos;
+                    uint32_t        pos   = (uint32_t)((float)(v.read_pos - (double)idx) * kOne);
+                    const uint32_t  step  = (uint32_t)(inc * kOne + 0.5f);
+                    const int       count = (int)((pos + (uint32_t)(n - 1) * step) >> 20) + 4;
+                    const int       chans = vs.mono ? 1 : 2;
+                    for(int ch = 0; ch < chans; ch++)
+                    {
+                        float* const d = g_smp_span[ch];
+                        if(vs.pcm_l)
+                        {
+                            const int16_t* const p = (ch ? vs.pcm_r : vs.pcm_l) + idx - 1;
+                            for(int k = 0; k < count; k++)
+                                d[k] = (float)p[k] * (1.f / 32768.f);
+                        }
+                        else
+                        {
+                            const float* const p = (ch ? vs.buf_r : vs.buf_l) + idx - 1;
+                            for(int k = 0; k < count; k++)
+                                d[k] = p[k];
+                        }
+                    }
+                    const float level   = vs.volume01 * v.vel_gain;
+                    // Released, it can end part-way.
+                    const size_t live  = v.adsr.Render(g_smp_env, n, gate);
+                    const bool   ended = !gate && live < n;
+                    const size_t last  = i + (ended ? live : n);
+                    auto curve = [](const float* p, float t) {
+                        const float a = p[2] - p[0];
+                        const float b = 2.f * p[0] - 5.f * p[1] + 4.f * p[2] - p[3];
+                        const float d = 3.f * (p[1] - p[2]) + p[3] - p[0];
+                        return p[1] + 0.5f * t * (a + t * (b + t * d));
+                    };
+                    for(size_t k = i; k < last; k++)
+                    {
+                        const float    g  = g_smp_env[k - i] * level;
+                        const uint32_t at = pos >> 20;
+                        const float    t  = (float)(int32_t)(pos & 0xfffffu) * (1.f / kOne);
+                        const float    l  = curve(g_smp_span[0] + at, t) * g;
+                        g_smp_mix_l[k] += l;
+                        g_smp_mix_r[k] += chans == 1 ? l : curve(g_smp_span[1] + at, t) * g;
+                        pos += step;
+                    }
+                    if(ended)
+                    {
+                        v.slot = -1; // fully idle, as below
+                        break;
+                    }
+                    v.read_pos += (double)inc * (double)n;
+                    i += n - 1;
+                    continue;
+                }
+            }
             float env = v.adsr.Process(gate);
             if(!one_shot && !gate && !v.adsr.IsRunning())
             {
@@ -582,7 +693,7 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
             float tail_fade = 1.f;
             if(one_shot)
             {
-                float remaining = (float)vs.len - v.read_pos;
+                float remaining = (float)((double)vs.len - v.read_pos);
                 if(remaining < window)
                     tail_fade = remaining > 0.f ? remaining / window : 0.f;
             }
@@ -637,56 +748,19 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
             }
         }
 
-        float fl = mix_l, fr = mix_r;
-        if(filter_mode_ != FilterMode::Off)
-        {
-            filter_l_.Process(fl);
-            filter_r_.Process(fr);
-            switch(filter_mode_)
-            {
-                case FilterMode::LowPass: fl = filter_l_.Low(); fr = filter_r_.Low(); break;
-                case FilterMode::HighPass: fl = filter_l_.High(); fr = filter_r_.High(); break;
-                case FilterMode::BandPass: fl = filter_l_.Band(); fr = filter_r_.Band(); break;
-                default: break;
-            }
-        }
-
-        fl *= output_level_ * gain_;
-        fr *= output_level_ * gain_;
-
-        // Same PRE-limiter tap convention as DexedSynth::IsLimiting()/
-        // GetPreLimiterLevel01() -- read before FastTanh()/pan, see those
-        // for the full reasoning.
-        float pre_mag = fabsf(fl) > fabsf(fr) ? fabsf(fl) : fabsf(fr);
-        if(pre_mag > pre_limiter_level_)
-            pre_limiter_level_ = pre_mag;
-        else
-            pre_limiter_level_ -= pre_limiter_level_ * meter_release;
-        if(pre_mag >= kPreLimiterClipThreshold)
-            pre_limiter_clip_hold_ = kClipHoldSeconds;
-        else if(pre_limiter_clip_hold_ > 0.f)
-            pre_limiter_clip_hold_ -= inv_sr;
-
-        fl = FastTanh(fl);
-        fr = FastTanh(fr);
-
-        float sl = fl * pan_l_gain_;
-        float sr = fr * pan_r_gain_;
-        float pk = fabsf(sl) > fabsf(sr) ? fabsf(sl) : fabsf(sr);
-        if(pk > block_peak)
-            block_peak = pk;
-        out_l[i] = sl;
-        out_r[i] = sr;
-        if(send > 0.f)
-        {
-            reverb_send_l[i] += sl * send;
-            reverb_send_r[i] += sr * send;
-        }
-        if(delay_send > 0.f)
-        {
-            delay_send_l[i] += sl * delay_send;
-            delay_send_r[i] += sr * delay_send;
-        }
+        out_l[i] = mix_l;
+        out_r[i] = mix_r;
     }
-    last_block_peak_ = block_peak;
+
+    if(filtering)
+    {
+        FilterBlock(filter_l_, filter_fade_, out_l, size);
+        FilterBlock(filter_r_, filter_fade_, out_r, size);
+    }
+    // Gain, the meter (read before the limiter, see IsLimiting()), the
+    // limiter, Pan and the sends.
+    ramps_.Begin(output_level_ * gain_, pan_l_gain_, pan_r_gain_);
+    const OutputStage out = {out_l, out_r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r,
+                             reverb_send01_, delay_send01_, sample_rate_};
+    last_block_peak_ = out.Run(size, ramps_, pre_limiter_level_, pre_limiter_clip_hold_);
 }
