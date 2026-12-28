@@ -25,12 +25,15 @@
 #include "looper_layer.h"
 #include "tempo_clock.h"
 #include "ui.h"
+#include "voice_guard.h"
 
 extern float g_cpu_avg_load;
 extern float g_cpu_peak_load;
 extern LooperLayer layers[];
 extern TempoClock  tempo;
 extern Ui          ui;
+extern VoiceGuard  g_voice_guard;
+volatile uint32_t  g_audit_ticks = 0, g_audit_draws = 0;
 
 namespace
 {
@@ -42,6 +45,8 @@ volatile uint32_t    g_prof_n      = 0;
 volatile uint32_t    g_prof_target = 0;
 volatile bool        g_prof_done   = false;
 uint32_t             g_prof_written = 0;
+
+DSY_SDRAM_BSS uint8_t chunk[2048] __attribute__((aligned(32))); // for the card: SRAM has no room
 
 // --- Memory timing ------------------------------------------------------
 constexpr int kWords = 1024; // 4 KB a region
@@ -280,7 +285,10 @@ void CpuAudit(int op, int arg, uint32_t* out, int* n)
         case 3:
             out[0] = (uint32_t)(g_cpu_avg_load * 10000.f);
             out[1] = (uint32_t)(g_cpu_peak_load * 10000.f);
-            *n     = 2;
+            out[2] = g_voice_guard.Count(); // notes let go of since power-up
+            out[3] = g_audit_ticks & 0x1FFFFF; // control ticks (1000 a second) and screens drawn
+            out[4] = g_audit_draws & 0x1FFFFF;
+            *n     = 5;
             break;
         case 4:
             for(int s = 0; s < Prof::kNumStages; s++)
@@ -320,7 +328,6 @@ void CpuAuditPoll()
     if(!g_prof_done || g_prof_written)
         return;
     static FIL            file; // not DTCM: the card's DMA reads through it
-    static uint8_t        chunk[2048] __attribute__((aligned(32)));
     UINT                  bw;
     static int run = 0;
     char       name[16] = "PROF0.BIN";

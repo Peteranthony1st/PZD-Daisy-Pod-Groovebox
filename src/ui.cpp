@@ -1,4 +1,7 @@
 #include "ui.h"
+#ifdef CPU_AUDIT
+#include "cpu_audit.h"
+#endif
 #include "usb_device.h"
 #include "itcm.h"
 #include <utility>
@@ -218,9 +221,20 @@ void Ui::ApplyStartupDefaults()
     PerformanceStore::LoadPedalReversed(&pedal_reversed_);
     PerformanceStore::LoadClockExternal(&clock_external_);
     {
-        uint32_t n = 0;
-        if(PerformanceStore::LoadCcMaps(cc_maps_, kCcMaps, sizeof(CcMap), &n))
+        uint32_t n = 0, version = 0;
+        if(PerformanceStore::LoadCcMaps(cc_maps_, kCcMaps, sizeof(CcMap), &n, &version))
             cc_map_count_ = (int)n;
+        // A sampler's Velocity was its MIDI page's K2 until version 2; now
+        // it's K1 with Velocity picked, and K2 is Voices.
+        for(int i = 0; version == 1 && i < cc_map_count_; i++)
+        {
+            CcMap&     m   = cc_maps_[i];
+            const bool vel = m.nav.screen == Screen::SampleSynth
+                             && m.nav.smp_page == SampleSynthParamPage::MIDI && m.knob == 1;
+            m.nav.smp_midi_vel = vel;
+            if(vel)
+                m.knob = 0;
+        }
     }
     {
         uint32_t mins;
@@ -407,6 +421,9 @@ void Ui::Update(const UiControlEvents& events)
     {
         last_draw_ms_ = System::GetNow();
         Draw();
+#ifdef CPU_AUDIT
+        g_audit_draws++;
+#endif
     }
 }
 
@@ -1122,7 +1139,7 @@ void Ui::HandleButton1(const UiControlEvents& events)
         button1_long_fired_ = false;
         return;
     }
-    if(screen_ == Screen::Arp && arp_page_ == 2 && arp_)
+    if(screen_ == Screen::Arp && arp_page_ == 2 && arp_ && ArpEdit().mode != Arpeggiator::kChord)
     {
         HandleArpVariationButton(b, events.btn1_released, -1, button1_long_fired_);
         return;
@@ -1162,7 +1179,7 @@ void Ui::HandleButton2(const UiControlEvents& events)
         button2_long_fired_ = false;
         return;
     }
-    if(screen_ == Screen::Arp && arp_page_ == 2 && arp_)
+    if(screen_ == Screen::Arp && arp_page_ == 2 && arp_ && ArpEdit().mode != Arpeggiator::kChord)
     {
         HandleArpVariationButton(b, events.btn2_released, +1, button2_long_fired_);
         return;
@@ -2623,13 +2640,21 @@ void Ui::OnButton1Short()
         case Screen::Arp:
             if(arp_)
             {
-                // Setup: Generator/Phrase. Pattern: the next shape
+                // Setup: the mode. Pattern: the next shape
                 // (Generator). Key: Follow/Lock. (Feel's Var -/+ are
                 // HandleArpVariationButton()'s; on/off is Global:Arp's.)
                 Arpeggiator::Settings& s = ArpEdit();
                 if(arp_page_ == 0)
-                    s.mode = s.mode == Arpeggiator::kGenerator ? Arpeggiator::kPhrase
-                                                               : Arpeggiator::kGenerator;
+                    s.mode = (uint8_t)((s.mode + 1) % Arpeggiator::kNumModes);
+                else if(s.mode == Arpeggiator::kChord)
+                {
+                    // Chord: the type a key plays by itself. Play: the
+                    // strum's direction.
+                    if(arp_page_ == 1)
+                        s.chord_type = (uint8_t)((s.chord_type + 1) % Arpeggiator::kNumTypes);
+                    else if(arp_page_ == 2)
+                        s.strum_dir = (uint8_t)((s.strum_dir + 1) % Arpeggiator::kNumStrumDirs);
+                }
                 else if(arp_page_ == 1 && s.mode == Arpeggiator::kGenerator)
                     s.shape = (uint8_t)((s.shape + 1) % Arpeggiator::kNumShapes);
                 else if(arp_page_ == 3)
@@ -2798,8 +2823,8 @@ void Ui::OnButton2Short()
         bypass_fx_target_delay_ = true; // knobs -> Delay (Send+Time)
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::Arp && arp_)
     {
-        Arpeggiator::Settings& s = arp_->Get(arp_engine_); // Generator <-> Phrase
-        s.mode = s.mode == Arpeggiator::kGenerator ? Arpeggiator::kPhrase : Arpeggiator::kGenerator;
+        Arpeggiator::Settings& s = arp_->Get(arp_engine_); // Generator, Phrase, Chord
+        s.mode = (uint8_t)((s.mode + 1) % Arpeggiator::kNumModes);
     }
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::Sends)
     {
@@ -2897,6 +2922,8 @@ void Ui::OnButton2Short()
         sample_synth_fx_target_delay_ = true; // knobs -> Delay (Send+Time)
     else if(screen_ == Screen::SampleSynth && sample_synth_param_page_ == SampleSynthParamPage::Mix)
         sample_synth_mix_target_gain_ = true; // knobs -> Gain
+    else if(screen_ == Screen::SampleSynth && sample_synth_param_page_ == SampleSynthParamPage::MIDI)
+        sample_midi_vel_ = !sample_midi_vel_; // K1 -> Velocity / Channel
     else if(screen_ == Screen::SampleSynth && sample_synth_param_page_ == SampleSynthParamPage::Tune
              && sample_synth_)
     {
@@ -2913,7 +2940,12 @@ void Ui::OnButton2Short()
         // Setup: latch on/off. Pattern: Repeat 1..4 (Generator). Key: the
         // next chord.
         Arpeggiator::Settings& s = ArpEdit();
-        if(arp_page_ == 0)
+        if(s.mode == Arpeggiator::kChord)
+        {
+            if(arp_page_ == 1) // what's added to a key played by itself
+                s.chord_extra = (uint8_t)((s.chord_extra + 1) % Arpeggiator::kNumExtras);
+        }
+        else if(arp_page_ == 0)
             s.latch = !s.latch;
         else if(arp_page_ == 1 && s.mode == Arpeggiator::kGenerator)
             s.repeat = (uint8_t)(s.repeat % Arpeggiator::kMaxRepeat + 1);
@@ -3105,7 +3137,9 @@ Ui::KnobContext Ui::CurrentKnobContext() const
                 case SampleSynthParamPage::FX:
                     return sample_synth_fx_target_delay_ ? KnobContext::SampleSynthFxDelay
                                                              : KnobContext::SampleSynthFxReverb;
-                case SampleSynthParamPage::MIDI: return KnobContext::SampleSynthMidi;
+                case SampleSynthParamPage::MIDI:
+                    return sample_midi_vel_ ? KnobContext::SampleSynthMidiVel
+                                            : KnobContext::SampleSynthMidi;
                 case SampleSynthParamPage::Capture: return KnobContext::SampleSynthCapture;
                 case SampleSynthParamPage::Trim: return KnobContext::SampleSynthTrim;
                 case SampleSynthParamPage::Tune: return KnobContext::SampleSynthTune;
@@ -3214,7 +3248,13 @@ void Ui::SyncPickupTargets(KnobContext ctx)
             if(arp_)
             {
                 const Arpeggiator::Settings& s = ArpEdit();
-                if(s.mode == Arpeggiator::kPhrase)
+                if(s.mode == Arpeggiator::kChord)
+                {
+                    k1_pickup_raw_[i] = ((float)(s.voicing + Arpeggiator::kMaxVoicing) + 0.5f)
+                                        / (float)(2 * Arpeggiator::kMaxVoicing + 1);
+                    k2_pickup_raw_[i] = ((float)s.bass + 0.5f) / (float)(Arpeggiator::kMaxBass + 1);
+                }
+                else if(s.mode == Arpeggiator::kPhrase)
                 {
                     k1_pickup_raw_[i] = ((float)s.phrase + 0.5f) / (float)Arpeggiator::kNumPhrases;
                     k2_pickup_raw_[i] = ((float)(s.octave + 2) + 0.5f) / 5.f;
@@ -3229,8 +3269,10 @@ void Ui::SyncPickupTargets(KnobContext ctx)
         case KnobContext::ArpFeel:
             if(arp_)
             {
-                k1_pickup_raw_[i] = ArpEdit().gate01;
-                k2_pickup_raw_[i] = ArpEdit().swing01;
+                const Arpeggiator::Settings& s = ArpEdit();
+                const bool chord  = s.mode == Arpeggiator::kChord;
+                k1_pickup_raw_[i] = chord ? (float)s.strum_ms / (float)Arpeggiator::kMaxStrumMs : s.gate01;
+                k2_pickup_raw_[i] = chord ? (float)s.loose / 100.f : s.swing01;
             }
             break;
         case KnobContext::ArpKey:
@@ -3669,10 +3711,10 @@ void Ui::SyncPickupTargets(KnobContext ctx)
                 k2_pickup_raw_[i] = delay_time01_;
             }
             break;
-        case KnobContext::SampleSynthMidi:
-            // K1 (the channel) is direct; K2 is Velocity.
+        case KnobContext::SampleSynthMidi: break; // the channel and Voices are direct
+        case KnobContext::SampleSynthMidiVel:
             if(sample_synth_)
-                k2_pickup_raw_[i] = sample_synth_->GetVelSens01();
+                k1_pickup_raw_[i] = sample_synth_->GetVelSens01();
             break;
         case KnobContext::SampleSynthCapture: break; // no continuous knobs, Button1/Button2 only
         case KnobContext::SampleSynthTrim:
@@ -4251,7 +4293,12 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                 if(MovedK1(k1) && seq_print_layer_ < 0)
                     seq_print_dest_ = (int)(Clampf(k1, 0.f, 0.999f) * (float)(num_layers_ + 1)); // + Notes
                 if(MovedK2(k2) && seq_print_layer_ < 0)
-                    seq_print_all_ = k2 >= 0.5f;
+                {
+                    // This dry, This wet, All dry, All wet.
+                    const int v    = (int)(Clampf(k2, 0.f, 0.999f) * 4.f);
+                    seq_print_all_ = v >= 2;
+                    seq_print_wet_ = (v & 1) != 0;
+                }
             }
             else if(seq_ && HomeSeqTrack() >= 0 && seq_page_ == kSeqPageQuant)
             {
@@ -5239,10 +5286,16 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                     }
                     break;
                 case SampleSynthParamPage::MIDI:
-                    if(MovedK1(k1))
+                    if(sample_midi_vel_)
+                    {
+                        if(PickUpK1(k1))
+                            sample_synth_->SetVelSens01(k1);
+                    }
+                    else if(MovedK1(k1))
                         *SampleMidiChannel() = -1 + (int)(k1 * 16.99f);
-                    if(PickUpK2(k2))
-                        sample_synth_->SetVelSens01(k2);
+                    if(MovedK2(k2))
+                        sample_synth_->SetMaxVoices(
+                            1 + (int)(k2 * ((float)SampleSynth::kMaxVoices - 0.01f)));
                     break;
                 case SampleSynthParamPage::Capture:
                 {
@@ -5464,7 +5517,27 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                 Arpeggiator::Settings& s = ArpEdit();
                 // (Setup's K1 is a zone picker with its own pickup.)
                 const bool p1 = arp_page_ != 0 && PickUpK1(k1), p2 = PickUpK2(k2);
-                if(arp_page_ == 0)
+                if(s.mode == Arpeggiator::kChord && arp_page_ != 3)
+                {
+                    if(arp_page_ == 1)
+                    {
+                        constexpr int kSpots = 2 * Arpeggiator::kMaxVoicing + 1;
+                        if(p1)
+                            s.voicing = (int8_t)((int)(Clampf(k1, 0.f, 0.999f) * (float)kSpots)
+                                                 - Arpeggiator::kMaxVoicing);
+                        if(p2)
+                            s.bass = (uint8_t)(Clampf(k2, 0.f, 0.999f) * (float)(Arpeggiator::kMaxBass + 1));
+                    }
+                    else if(arp_page_ == 2)
+                    {
+                        if(p1) // in 5 ms steps
+                            s.strum_ms = (uint8_t)(5 * (int)(Clampf(k1, 0.f, 1.f)
+                                                             * (float)(Arpeggiator::kMaxStrumMs / 5) + 0.5f));
+                        if(p2)
+                            s.loose = (uint8_t)(Clampf(k2, 0.f, 1.f) * 100.f + 0.5f);
+                    }
+                }
+                else if(arp_page_ == 0)
                 {
                     // K1's travel is Rate, Tempo, Range twice over, so a
                     // setting is never far. It takes over (like a pickup)
@@ -6394,23 +6467,167 @@ void Ui::SeqGridToggle(int t)
     uint32_t len;
     const int32_t c0 = (int32_t)(v.page_start + (uint32_t)grid_col_ * v.step);
     if(SeqFindNoteAt(t, v, grid_col_, grid_note_, &vel, &roll, &len))
+    {
+        if(SeqChordTrack(t) && grid_note_ >= Arpeggiator::kChordKeys)
+            SeqDeleteTypeKeys(t, v, SeqCellTick(t, v, grid_col_, grid_note_)); // its type goes with it
         seq_->RequestDeleteNote(t, c0 - (int32_t)v.step / 2, c0 + (int32_t)v.step / 2,
                                 (uint8_t)grid_note_, v.len_ticks);
+    }
     else
     {
         // A drum hit is held half a step; a pitched note a whole step.
         seq_->RequestAddNote(t, (uint32_t)c0, (uint8_t)grid_note_, 100,
                              v.drum ? v.step / 2 : v.step, v.len_ticks);
-        Preview(seq_->GetEngine(t), grid_note_, 100); // hear what went in
+        PreviewGridNote(t, v, grid_note_, 100); // hear what went in
     }
 }
 
 void Ui::Preview(int engine, int note, int velocity)
 {
+    PreviewNotes(engine, &note, 1, velocity);
+}
+
+void Ui::PreviewNotes(int engine, const int* notes, int n, int velocity)
+{
+    int m = 0;
+    for(int i = 0; i < n && m < Arpeggiator::kMaxChordNotes; i++)
+        if(notes[i] >= 0 && notes[i] <= 127)
+            preview_notes_[m++] = (uint8_t)notes[i];
     preview_engine_ = engine;
-    preview_note_   = note;
+    preview_count_  = m;
     preview_vel_    = velocity;
     preview_seq_    = preview_seq_ + 1; // last: main.cpp reads the rest after seeing it
+}
+
+bool Ui::SeqChordTrack(int t) const
+{
+    if(!seq_ || !arp_ || t < 0 || seq_->GetEngine(t) == MidiSequencer::kSmpdr)
+        return false;
+    const Arpeggiator::Settings& s = arp_->PeekPattern(t, seq_->GetPattern(t));
+    return s.on && s.mode == Arpeggiator::kChord;
+}
+
+uint32_t Ui::SeqCellTick(int t, const SeqGridView& v, int col, int note) const
+{
+    const uint32_t              c0 = v.page_start + (uint32_t)(col < 0 ? 0 : col) * v.step;
+    const MidiSequencer::Event* ev = seq_->GetEvents(t);
+    const int                   n  = seq_->GetEventCount(t);
+    for(int i = 0; i < n; i++)
+        if(ev[i].velocity > 0 && ev[i].note == note
+           && (ev[i].tick + v.len_ticks + v.step / 2 - c0) % v.len_ticks < v.step / 2 * 2)
+            return ev[i].tick;
+    return c0;
+}
+
+uint16_t Ui::SeqTypeKeysAt(int t, uint32_t at, uint32_t len_ticks, uint32_t step, int* latest) const
+{
+    // Down when the chord's key is: held across it, or landing up to half a
+    // step after (keys pressed together, a quantise pulling them onto one).
+    const MidiSequencer::Event* ev      = seq_->GetEvents(t);
+    const int                   n       = seq_->GetEventCount(t);
+    uint16_t                    keys    = 0;
+    uint32_t                    nearest = UINT32_MAX;
+    if(latest)
+        *latest = -1;
+    for(int i = 0; i < n && len_ticks > 0; i++)
+    {
+        const int k = (int)ev[i].note - Arpeggiator::kTypeOctave;
+        if(ev[i].velocity == 0 || k < 0 || k > 11)
+            continue;
+        uint32_t since = (at + len_ticks - ev[i].tick) % len_ticks; // it went down this long before
+        uint32_t held  = len_ticks;
+        for(int j = 1; j < n; j++)
+        {
+            const MidiSequencer::Event& e = ev[(i + j) % n];
+            if(e.note != ev[i].note)
+                continue;
+            if(e.velocity == 0)
+                held = (e.tick + len_ticks - ev[i].tick) % len_ticks;
+            if(held == 0)
+                held = len_ticks;
+            break;
+        }
+        if(len_ticks - since < step / 2)
+            since = 0;
+        else if(since >= held)
+            continue;
+        keys |= (uint16_t)(1u << k);
+        if(latest && Arpeggiator::IsTypeKey(k) && since < nearest)
+        {
+            nearest = since;
+            *latest = k;
+        }
+    }
+    return keys;
+}
+
+void Ui::SeqDeleteTypeKeys(int t, const SeqGridView& v, uint32_t at)
+{
+    // Those that start with the chord: one held from an earlier chord stays.
+    const MidiSequencer::Event* ev = seq_->GetEvents(t);
+    const int                   n  = seq_->GetEventCount(t);
+    for(int i = 0; i < n; i++)
+    {
+        const int k = (int)ev[i].note - Arpeggiator::kTypeOctave;
+        if(ev[i].velocity == 0 || k < 0 || k > 11)
+            continue;
+        const uint32_t since = (at + v.len_ticks - ev[i].tick) % v.len_ticks;
+        if((since < v.step / 2 || v.len_ticks - since < v.step / 2) && seq_->EditRoom() > 1)
+            seq_->RequestDeleteNote(t, (int32_t)ev[i].tick, (int32_t)ev[i].tick + 1, ev[i].note, v.len_ticks);
+    }
+}
+
+void Ui::SeqSetTypeKeys(int t, const SeqGridView& v, uint32_t at, uint32_t root_len, uint16_t keys)
+{
+    // One held across it from an earlier chord ends here, and starts again
+    // after it for any chord still to come under it.
+    const MidiSequencer::Event* ev = seq_->GetEvents(t);
+    const int                   n  = seq_->GetEventCount(t);
+    for(int i = 0; i < n; i++)
+    {
+        const int k = (int)ev[i].note - Arpeggiator::kTypeOctave;
+        if(ev[i].velocity == 0 || k < 0 || k > 11)
+            continue;
+        const uint32_t since = (at + v.len_ticks - ev[i].tick) % v.len_ticks;
+        if(since < v.step / 2 || v.len_ticks - since < v.step / 2)
+            continue; // starts with it: deleted below
+        uint32_t held = v.len_ticks;
+        for(int j = 1; j < n; j++)
+        {
+            const MidiSequencer::Event& e = ev[(i + j) % n];
+            if(e.note != ev[i].note)
+                continue;
+            if(e.velocity == 0 && e.tick != ev[i].tick)
+                held = (e.tick + v.len_ticks - ev[i].tick) % v.len_ticks;
+            break;
+        }
+        if(since >= held || seq_->EditRoom() < 3)
+            continue;
+        seq_->RequestSetLength(t, (int32_t)ev[i].tick, (int32_t)ev[i].tick + 1, ev[i].note, since, v.len_ticks);
+        if(held > since + root_len)
+            seq_->RequestAddNote(t, (at + root_len) % v.len_ticks, ev[i].note, ev[i].velocity,
+                                 held - since - root_len, v.len_ticks);
+    }
+    SeqDeleteTypeKeys(t, v, at);
+    for(int k = 0; k < 12; k++)
+        if((keys >> k) & 1)
+            seq_->RequestAddNote(t, at, (uint8_t)(Arpeggiator::kTypeOctave + k), 100, v.step, v.len_ticks);
+}
+
+void Ui::PreviewGridNote(int t, const SeqGridView& v, int note, int velocity)
+{
+    // On a chord track, what the key would play: its chord, or for a type
+    // key nothing.
+    if(!SeqChordTrack(t) || note < Arpeggiator::kTypeOctave)
+        Preview(seq_->GetEngine(t), note, velocity);
+    else if(note >= Arpeggiator::kChordKeys)
+    {
+        const Arpeggiator::Settings& s = arp_->PeekPattern(t, seq_->GetPattern(t));
+        int            latest, notes[Arpeggiator::kMaxChordNotes];
+        const uint16_t keys = SeqTypeKeysAt(t, SeqCellTick(t, v, grid_col_, note), v.len_ticks, v.step, &latest);
+        const int n = Arpeggiator::ChordNotes(s, note, Arpeggiator::KindFor(s, keys, latest), notes);
+        PreviewNotes(seq_->GetEngine(t), notes, n, velocity);
+    }
 }
 
 void Ui::SeqGridKnobs(int t, float k1, float k2)
@@ -6422,6 +6639,10 @@ void Ui::SeqGridKnobs(int t, float k1, float k2)
     const int32_t from = row ? MidiSequencer::kWholeRow : c0 - (int32_t)v.step / 2;
     const int32_t to   = c0 + (int32_t)v.step / 2;
     const bool    held = pod_->button2.Pressed();
+    // On a chord track: a chord's key, one of the type keys.
+    const bool    on_chords = SeqChordTrack(t);
+    const bool    chords    = on_chords && grid_note_ >= Arpeggiator::kChordKeys;
+    const bool    types     = on_chords && !chords && grid_note_ >= Arpeggiator::kTypeOctave;
 
     if(held && !grid_edit_)
     {
@@ -6444,6 +6665,23 @@ void Ui::SeqGridKnobs(int t, float k1, float k2)
         grid_edit_roll_     = ri;
         grid_edit_k1_below_ = k1 < SeqEditK1Target(v);
         grid_edit_k2_below_ = k2 < ((float)ri + 0.5f) / (float)MidiSequencer::kNumRolls;
+        if(chords)
+        {
+            // K2 picks its chord instead: from its place in the list, or
+            // for one that isn't in it the plain chord of its type.
+            int            latest;
+            const uint16_t keys = SeqTypeKeysAt(t, SeqCellTick(t, v, grid_col_, grid_note_), v.len_ticks,
+                                                v.step, &latest);
+            grid_edit_pick_ = 0;
+            for(int pass = 0; pass < 2 && grid_edit_pick_ == 0; pass++)
+                for(int i = 1; i < Arpeggiator::kNumPicks; i++)
+                    if(Arpeggiator::PickKeys(i) == (pass ? keys & 0x14a : keys & 0x17f))
+                    {
+                        grid_edit_pick_ = i;
+                        break;
+                    }
+            grid_edit_k2_below_ = k2 < ((float)grid_edit_pick_ + 0.5f) / (float)Arpeggiator::kNumPicks;
+        }
     }
     if(grid_edit_)
     {
@@ -6460,7 +6698,8 @@ void Ui::SeqGridKnobs(int t, float k1, float k2)
         // Pick up: follow each knob once it's turned through (or onto)
         // the value it edits.
         const float t1 = SeqEditK1Target(v);
-        const float t2 = ((float)grid_edit_roll_ + 0.5f) / (float)MidiSequencer::kNumRolls;
+        const float t2 = chords ? ((float)grid_edit_pick_ + 0.5f) / (float)Arpeggiator::kNumPicks
+                                : ((float)grid_edit_roll_ + 0.5f) / (float)MidiSequencer::kNumRolls;
         if(!grid_edit_k1_on_ && (fabsf(k1 - t1) < 0.04f || (k1 < t1) != grid_edit_k1_below_))
             grid_edit_k1_on_ = true;
         if(!grid_edit_k2_on_ && (fabsf(k2 - t2) < 0.04f || (k2 < t2) != grid_edit_k2_below_))
@@ -6470,7 +6709,23 @@ void Ui::SeqGridKnobs(int t, float k1, float k2)
         if(grid_edit_k1_on_)
             v1 = 1 + (int)(Clampf(k1, 0.f, 1.f) * (float)(v1_max - 1) + 0.5f);
         int ri = grid_edit_roll_;
-        if(grid_edit_k2_on_)
+        if(chords && !row && grid_edit_k2_on_)
+        {
+            const int pick = (int)(Clampf(k2, 0.f, 0.999f) * (float)Arpeggiator::kNumPicks);
+            // (Once the last edits are in: it reads the notes to change them.)
+            if(pick != grid_edit_pick_ && seq_->EditRoom() == MidiSequencer::kEditQueue)
+            {
+                grid_edit_pick_       = pick;
+                const uint16_t keys   = Arpeggiator::PickKeys(pick);
+                SeqSetTypeKeys(t, v, SeqCellTick(t, v, grid_col_, grid_note_),
+                               (uint32_t)grid_edit_v1_ * v.step, keys);
+                const Arpeggiator::Settings& s = arp_->PeekPattern(t, seq_->GetPattern(t));
+                int       notes[Arpeggiator::kMaxChordNotes];
+                const int m = Arpeggiator::ChordNotes(s, grid_note_, Arpeggiator::KindFor(s, keys), notes);
+                PreviewNotes(seq_->GetEngine(t), notes, m, 100);
+            }
+        }
+        else if(grid_edit_k2_on_ && !chords && !types)
             ri = (int)(Clampf(k2, 0.f, 0.999f) * (float)MidiSequencer::kNumRolls);
         if(v1 != grid_edit_v1_)
         {
@@ -6507,7 +6762,7 @@ void Ui::SeqGridKnobs(int t, float k1, float k2)
         {
             int row_idx = (int)f;
             grid_note_  = v.note_hi - row_idx;
-            Preview(seq_->GetEngine(t), grid_note_, 90); // hear the row arrived on
+            PreviewGridNote(t, v, grid_note_, 90); // hear the row arrived on
         }
     }
     if(grid_col_ >= v.cells)
@@ -6548,6 +6803,7 @@ void Ui::DrawSeqGridPage(int t)
     if(grid_note_ < grid_top_ - kRows + 1)
         grid_top_ = grid_note_ + kRows - 1;
     const int cw = 96 / v.cells_per_page; // cell width, 4..24 px
+    const bool chord_track = SeqChordTrack(t);
 
     // Each row's notes, from one pass over the track.
     int8_t   vel[kRows][24];
@@ -6607,11 +6863,17 @@ void Ui::DrawSeqGridPage(int t)
             continue;
         const int y = kTop + r * kRowH;
         char      name[6];
-        SeqNoteName(note, name, sizeof(name));
+        const char* type_name = chord_track ? Arpeggiator::TypeKeyName(note - Arpeggiator::kTypeOctave) : nullptr;
+        if(type_name) // the type keys go by what they do
+            snprintf(name, sizeof(name), "%s", type_name);
+        else
+            SeqNoteName(note, name, sizeof(name));
         const bool row_sel = grid_col_ < 0 && note == grid_note_;
         if(row_sel)
             disp_->DrawRect(0, y - 1, kX0 - 3, y + 5, true, true);
-        TomThumbDrawText(disp_, 1, y + 5, name, !row_sel);
+        // (Maj's tail would run into the footer's line in the last row.)
+        const bool tail = type_name && r == kRows - 1 && strchr(type_name, 'j');
+        TomThumbDrawText(disp_, 1, y + (tail ? 4 : 5), name, !row_sel);
         // Black keys on the piano roll: a dotted line under the row.
         static const bool kBlack[12] = {0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0};
         if(!v.drum && kBlack[note % 12])
@@ -6672,7 +6934,9 @@ void Ui::DrawSeqGridPage(int t)
                 };
                 for(int x = x0; x <= x1; x++)
                 {
-                    if(on_key(x)) // through a recorded key: a line cut along its middle
+                    if(on_key(x) && chord_track)
+                        ; // a chord's own key: left whole
+                    else if(on_key(x)) // through a recorded key: a line cut along its middle
                         disp_->DrawPixel(x, y + 2, false);
                     else // in the open: a hollow bar
                     {
@@ -6709,15 +6973,31 @@ void Ui::DrawSeqGridPage(int t)
         }
     }
 
-    char a[8], b[8];
+    char a[8], b[24];
+    // The chord under the cursor (or the one a key put there would play).
+    auto chord_kind = [&] {
+        int            latest;
+        const uint16_t keys = SeqTypeKeysAt(t, SeqCellTick(t, v, grid_col_, grid_note_), v.len_ticks, v.step,
+                                            &latest);
+        return Arpeggiator::KindFor(arp_->PeekPattern(t, seq_->GetPattern(t)), keys, latest);
+    };
+    const char* hold = v.drum ? "Hold=Vel/Roll" : "Hold=Len/Roll";
+    if(chord_track && grid_note_ >= Arpeggiator::kTypeOctave)
+        hold = grid_note_ >= Arpeggiator::kChordKeys && grid_col_ >= 0 ? "Hold=Len/Chord" : "Hold=Len";
     if(grid_edit_ && grid_edit_note_)
     {
         // B2 held: the knobs edit the note under the cursor.
         snprintf(a, sizeof(a), "%d", grid_edit_v1_);
         snprintf(b, sizeof(b), "x%d", MidiSequencer::RollCount(grid_edit_roll_));
+        const bool chords = chord_track && grid_note_ >= Arpeggiator::kChordKeys;
+        const bool types  = chord_track && !chords && grid_note_ >= Arpeggiator::kTypeOctave;
+        if(chords && grid_col_ >= 0)
+            Arpeggiator::KindText(chord_kind(), b, sizeof(b));
+        else if(chords || types)
+            b[0] = 0;
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY,
                          grid_col_ < 0 ? (v.drum ? "Row Vel" : "Row Len") : (v.drum ? "Vel" : "Len"),
-                         a, b, "Roll");
+                         a, b, chords && grid_col_ >= 0 ? "Chord" : chords || types ? "" : "Roll");
     }
     else
     {
@@ -6726,10 +7006,29 @@ void Ui::DrawSeqGridPage(int t)
         else
             snprintf(a, sizeof(a), "%d/%d", grid_col_ + 1, v.cells);
         SeqNoteName(grid_note_, b, sizeof(b));
-        DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Step", a, b, v.drum ? "Pad" : "Note");
+        const char* k2_label = v.drum ? "Pad" : "Note";
+        const char* type_name
+            = chord_track ? Arpeggiator::TypeKeyName(grid_note_ - Arpeggiator::kTypeOctave) : nullptr;
+        if(type_name)
+        {
+            snprintf(b, sizeof(b), "%s", type_name);
+            k2_label = "Type";
+        }
+        else if(chord_track && grid_note_ >= Arpeggiator::kChordKeys && grid_col_ >= 0)
+        {
+            const size_t len = strlen(b);
+            b[len]           = '=';
+            Arpeggiator::ChordText(arp_->PeekPattern(t, seq_->GetPattern(t)), grid_note_, chord_kind(), 0,
+                                   b + len + 1, (int)(sizeof(b) - len - 1));
+            // Too long beside the label: the chord alone (its name starts with
+            // the note).
+            const int room = disp_->Width() / 2 - 6 - TomThumbAdvanceWidth(k2_label);
+            if(TomThumbInkWidth(b) > room)
+                memmove(b, b + len + 1, strlen(b + len + 1) + 1);
+        }
+        DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Step", a, b, k2_label);
     }
-    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Add/Del", "", "",
-                     v.drum ? "Hold=Vel/Roll" : "Hold=Len/Roll");
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Add/Del", "", "", hold);
 }
 
 uint32_t Ui::SeqPrintTracks(int t, uint32_t* engines) const
@@ -6940,12 +7239,19 @@ int Ui::RenderTrackArp(int t, const Arpeggiator::RenderedNote** out)
     sig          = Fnv(sig, &len, sizeof(len));
     sig          = Fnv(sig, &s, sizeof(s));
     sig          = Fnv(sig, play, (size_t)n * sizeof(MidiSequencer::Event));
+    // A chord's strum is in ms, so how many ticks it takes goes by the
+    // tempo (to the BPM: a followed clock wavers).
+    const int bpm = s.mode == Arpeggiator::kChord && (s.strum_ms || s.loose) ? (int)(tempo_->GetBpm() + 0.5f) : 120;
+    const int tp  = seq_->GetTranspose(t);
+    sig           = Fnv(sig, &bpm, sizeof(bpm));
+    sig           = Fnv(sig, &tp, sizeof(tp));
     sig          = sig ? sig : 1;
     if(sig == ghost_sig_)
         return ghost_count_;
     for(int i = 0; i < n; i++)
         keys[i] = {play[i].tick, play[i].note, play[i].velocity};
-    ghost_count_ = render_arp.Render(s, keys, n, len, notes, kGhostMax);
+    ghost_count_ = render_arp.Render(s, keys, n, len, notes, kGhostMax,
+                                     60000.f / ((float)(bpm < 1 ? 1 : bpm) * (float)Arpeggiator::kPpq), tp);
     ghost_sig_   = sig;
     return ghost_count_;
 }
@@ -7031,6 +7337,7 @@ void Ui::StartSeqPrint(int t)
     // The same count-in and one pass as recording the layer by hand (an
     // overdub if it already holds audio).
     layer.OnRecordButtonLongPress(*tempo_);
+    seq_print_was_empty_ = st == LayerState::Empty;
     seq_print_mask_     = engines;
     seq_print_tracks_   = tracks;
     seq_print_recorded_ = false;
@@ -7045,6 +7352,13 @@ void Ui::UpdateSeqPrint()
     LayerState st = layers_[seq_print_layer_].GetState();
     if(st == LayerState::Recording || st == LayerState::Overdubbing)
     {
+        // Its effects are in the recording now: the layer's own sends would
+        // add them again. (Audio already there keeps the sends it had.)
+        if(!seq_print_recorded_ && seq_print_wet_ && seq_print_was_empty_)
+        {
+            layers_[seq_print_layer_].SetReverbSend01(0.f);
+            layers_[seq_print_layer_].SetDelaySend01(0.f);
+        }
         seq_print_recorded_ = true;
         return;
     }
@@ -7054,8 +7368,12 @@ void Ui::UpdateSeqPrint()
     // it printed pause -- the layer plays them now.
     if(seq_print_recorded_)
     {
+        // The two Dexeds share one output, so what either played is in it.
+        const uint32_t dexeds = (1u << MidiSequencer::kDexedA) | (1u << MidiSequencer::kDexedB);
         for(int k = 0; k < MidiSequencer::kTracks; k++)
-            if(seq_print_tracks_ & (1u << k))
+            if((seq_print_tracks_ & (1u << k))
+               || ((seq_print_mask_ & dexeds) && (dexeds & (1u << seq_->GetEngine(k)))
+                   && seq_->GetState(k) == MidiSequencer::State::Playing))
                 seq_->RequestPlay(k, false);
         snprintf(seq_print_status_, sizeof(seq_print_status_), "Printed to L%d",
                   seq_print_layer_ + 1);
@@ -7157,7 +7475,9 @@ void Ui::DrawSeqPrintPage(int t)
     char dest_val[6];
     snprintf(dest_val, sizeof(dest_val), "L%d", dest + 1);
     DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Layer", dest_val,
-                     seq_print_all_ ? "All" : "This", "Tracks");
+                     seq_print_all_ ? (seq_print_wet_ ? "All wet" : "All dry")
+                                    : (seq_print_wet_ ? "This wet" : "This dry"),
+                     "Tracks");
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, SeqB1Label(t), "", "",
                      seq_print_layer_ >= 0 ? "Stop" : "Hold=Print");
 }
@@ -8300,9 +8620,9 @@ void Ui::DrawGlobalScreen()
             }
             for(int st = 0; st < Prof::kNumStages; st++)
             {
-                // y is the text baseline (glyphs sit above it): 21..39
-                // sits under the heading and clear of the footer (row 46).
-                const int x = (st % 3) * kColW, y = 21 + (st / 3) * 6;
+                // y is the text baseline (glyphs sit above it): 24..42
+                // sits midway between the heading and the footer (row 46).
+                const int x = (st % 3) * kColW, y = 24 + (st / 3) * 6;
                 char      avg[6], peak[6];
                 snprintf(avg, sizeof(avg), "%d", (int)(Prof::g_avg[st] * 100.f + 0.5f));
                 snprintf(peak, sizeof(peak), "%d", (int)(Prof::g_peak[st] * 100.f + 0.5f));
@@ -8338,7 +8658,8 @@ void Ui::DrawGlobalScreen()
             char avg_val[8], peak_val[8];
             snprintf(avg_val, sizeof(avg_val), "%d%%", (int)(g_cpu_avg_load * 100.f + 0.5f));
             snprintf(peak_val, sizeof(peak_val), "%d%%", (int)(g_cpu_peak_load * 100.f + 0.5f));
-            DrawControlRow(kFooterRow2Y, false, kFooterInterRowDividerY, "CPU", avg_val, peak_val,
+            DrawControlRow(kFooterRow2Y, false, kFooterInterRowDividerY,
+                             g_cpu_shed_hold > 0.f ? "CPU !" : "CPU", avg_val, peak_val,
                              "Peak", /*show_icon=*/false);
         }
         return;
@@ -8967,6 +9288,9 @@ void Ui::DrawSeqArpPage(int t)
     char line[40];
     if(!s.on)
         snprintf(line, sizeof(line), "%c: arp off", 'A' + seq_patt_cursor_);
+    else if(s.mode == Arpeggiator::kChord)
+        snprintf(line, sizeof(line), "%c: Chord %s %s %s", 'A' + seq_patt_cursor_, Arpeggiator::TypeName(s.chord_type),
+                 Arpeggiator::KeyName(s.key), Arpeggiator::ScaleName(s.scale));
     else if(s.mode == Arpeggiator::kPhrase)
         snprintf(line, sizeof(line), "%c: %s %s", 'A' + seq_patt_cursor_,
                  Arpeggiator::GetPhrase(s.phrase).name, Arpeggiator::RateName(s.rate));
@@ -9005,14 +9329,131 @@ void Ui::DrawArpGlobalPage()
         TomThumbDrawText(disp_, x0 + 2, base, ArpEngineName(e, true), !sel);
         disp_->DrawRect(x0 + 16, y0 + 1, x0 + 20, y0 + 5, !sel, s.on);
         TomThumbDrawText(disp_, x0 + 25, base,
-                         !s.on ? "off" : s.mode == Arpeggiator::kPhrase ? "Phr" : "Gen", !sel);
+                         !s.on ? "off" : ArpModeLabel(s.mode) + 5, !sel);
     }
     const char* hint = "CLICK ENC TO EDIT";
     TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(hint)) / 2, 43, hint, true);
     DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Engine", ArpEngineName(arp_engine_, false),
                    "", "");
-    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "On/Off", "", "", "");
-    DrawStarToggle(false, "Gen/Phr", arp_->Get(arp_engine_).mode == Arpeggiator::kPhrase);
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "On/Off", "", "",
+                   ArpModeLabel(arp_->Get(arp_engine_).mode));
+}
+
+const char* Ui::ArpModeLabel(int mode)
+{
+    return mode == Arpeggiator::kChord ? "Mode:Chd" : mode == Arpeggiator::kPhrase ? "Mode:Phr" : "Mode:Gen";
+}
+
+void Ui::DrawArpChord(const Arpeggiator::Settings& s)
+{
+    // Two keyboards of an octave: the type keys (C3..B3), named and lit
+    // while they're down, and the chord -- its key lit, its other notes
+    // dotted. Its name and notes under them.
+    static const int kWhite[7] = {0, 2, 4, 5, 7, 9, 11}, kBlack[5] = {1, 3, 6, 8, 10}, kBlackAt[5] = {1, 2, 4, 5, 6};
+    constexpr int kTop = 18, kBottom = 35, kBlackBottom = 26;
+    auto keys = [&](int x0, int w, int bw, int lit, int dots, bool named) {
+        for(int i = 0; i < 7; i++)
+        {
+            const int  x    = x0 + i * w;
+            const bool on   = (lit >> kWhite[i]) & 1;
+            disp_->DrawRect(x, kTop, x + w, kBottom, true, false);
+            if(on)
+                disp_->DrawRect(x + 1, kTop + 1, x + w - 1, kBottom - 1, true, true);
+            const char* nm = named ? Arpeggiator::TypeKeyName(kWhite[i]) : nullptr;
+            if(nm)
+                TomThumbDrawText(disp_, x + w / 2 + 1 - TomThumbInkWidth(nm) / 2, kBottom - 1, nm, !on);
+            if((dots >> kWhite[i]) & 1)
+                disp_->DrawRect(x + w / 2, kBottom - 3, x + w / 2 + 1, kBottom - 2, true, true);
+        }
+        for(int i = 0; i < 5; i++)
+        {
+            const int mid = x0 + kBlackAt[i] * w, a = mid - bw / 2, b = a + bw - 1;
+            disp_->DrawRect(a - 1, kTop + 1, b + 1, kBlackBottom + 1, false, true);
+            disp_->DrawRect(a, kTop, b, kBlackBottom, true, (lit >> kBlack[i]) & 1);
+            if((dots >> kBlack[i]) & 1)
+                disp_->DrawPixel(mid, kBlackBottom - 2, true);
+            const char* nm = named ? Arpeggiator::TypeKeyName(kBlack[i]) : nullptr;
+            if(nm) // Maj and Sus a pixel apart from each other
+                TomThumbDrawText(disp_, mid - TomThumbInkWidth(nm) / 2 + (i == 2 ? -1 : i == 3 ? 1 : 0), kTop - 2,
+                                 nm, true);
+        }
+    };
+    const Arpeggiator::ChordView v = ArpLive() ? arp_->GetChordView(ArpInst())
+                                               : Arpeggiator::ChordView{0, -1, 0, {0, 0}, false};
+    int  notes[Arpeggiator::kMaxChordNotes];
+    bool bass = false;
+    const int n    = v.note >= 0 ? Arpeggiator::ChordNotes(s, v.note, v.kind, notes, &bass) : 0;
+    int       lit  = 0, dots = 0;
+    if(v.sounding)
+    {
+        for(int i = 0; i < n; i++)
+            dots |= 1 << ((notes[i] + v.transpose + 24) % 12);
+        lit = 1 << ((v.note + v.transpose + 24) % 12);
+    }
+    keys(0, 12, 7, v.keys, 0, true);
+    keys(91, 5, 3, lit, dots & ~lit, false);
+    TomThumbDrawText(disp_, 109 - TomThumbInkWidth("Chord") / 2, 16, "Chord", true);
+
+    char fits[24];
+    snprintf(fits, sizeof(fits), "Auto, %s %s", Arpeggiator::KeyName(s.key), Arpeggiator::ScaleName(s.scale));
+    const int fits_w = TomThumbAdvanceWidth(fits);
+    int       left   = 1;
+    if(v.note >= 0)
+    {
+        char name[20], list[32] = "";
+        Arpeggiator::ChordText(s, v.note, v.kind, v.transpose, name, sizeof(name));
+        disp_->SetCursor(1, 37);
+        disp_->WriteString(name, Font_6x8, true);
+        left = 1 + 6 * (int)strlen(name) + 4;
+        // Its notes, from the lowest (not the bass) as many as fit.
+        int right = disp_->Width() - 1;
+        for(int i = bass ? 1 : 0; i < n; i++)
+        {
+            char more[32];
+            snprintf(more, sizeof(more), "%s%s%s", list, list[0] ? " " : "",
+                     Arpeggiator::KeyName(notes[i] + v.transpose + 24));
+            if(left + TomThumbAdvanceWidth(more) > disp_->Width() - 1)
+                break;
+            snprintf(list, sizeof(list), "%s", more);
+        }
+        right -= TomThumbAdvanceWidth(list);
+        TomThumbDrawText(disp_, right, 43, list, true);
+        if(v.kind.type == Arpeggiator::kTypeAuto && left + fits_w + 3 <= right)
+            TomThumbDrawText(disp_, left, 43, fits, true);
+    }
+    else if(s.chord_type == Arpeggiator::kTypeAuto)
+        TomThumbDrawText(disp_, 1, 43, fits, true);
+    char voicing[6], type[12], extra[12];
+    snprintf(voicing, sizeof(voicing), s.voicing ? "%+d" : "%d", s.voicing);
+    snprintf(type, sizeof(type), "Type:%s", Arpeggiator::TypeName(s.chord_type));
+    snprintf(extra, sizeof(extra), "Extra:%s", Arpeggiator::ExtraName(s.chord_extra));
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Voicing", voicing, Arpeggiator::BassName(s.bass), "Bass");
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, type, "", "", extra);
+}
+
+void Ui::DrawArpChordPlay(const Arpeggiator::Settings& s)
+{
+    // Four notes of a chord, each from when it starts: the strum in order,
+    // and Loose's stray either way (as its throws fall, not these exactly).
+    constexpr int kX0 = 10, kEnd = 124;
+    static const int kStray[4] = {2, 9, 4, 7};
+    for(int i = 0; i < 4; i++)
+    {
+        const int y   = 37 - i * 7;
+        const int nth = s.strum_dir == 1 ? 3 - i : i;
+        const int x   = kX0 + 2 + nth * s.strum_ms * 24 / Arpeggiator::kMaxStrumMs + kStray[i] * s.loose / 100;
+        for(int p = kX0; p < disp_->Width() - 1; p += 4)
+            disp_->DrawPixel(p, y + 2, true);
+        disp_->DrawRect(x, y, kEnd, y + 4, true, true);
+        char nm[2] = {(char)('1' + i), 0};
+        TomThumbDrawText(disp_, 1, y + 5, nm, true);
+    }
+    char strum[8], loose[8], dir[12];
+    snprintf(strum, sizeof(strum), "%dms", s.strum_ms);
+    snprintf(loose, sizeof(loose), "%d%%", s.loose);
+    snprintf(dir, sizeof(dir), "Dir:%s", Arpeggiator::StrumDirName(s.strum_dir));
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Strum", strum, loose, "Loose");
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, dir, "", "", "");
 }
 
 void Ui::DrawStarToggle(bool left, const char* pair, bool second)
@@ -9184,7 +9625,11 @@ void Ui::DrawArpScreen()
     const Arpeggiator::Settings& s = ArpEdit();
     static const char* const kPages[Ui::kArpPages] = {"Setup", "Pattern", "Feel", "Key"};
     char title[20];
-    const char* page = arp_page_ == 1 && s.mode == Arpeggiator::kPhrase ? "Phrase" : kPages[arp_page_];
+    const bool  chord_mode = s.mode == Arpeggiator::kChord;
+    const char* page = arp_page_ == 1 && s.mode == Arpeggiator::kPhrase ? "Phrase"
+                       : arp_page_ == 1 && chord_mode                   ? "Chord"
+                       : arp_page_ == 2 && chord_mode                   ? "Play"
+                                                                        : kPages[arp_page_];
     if(arp_track_ >= 0) // a track's pattern's: "M1 B:Setup"
         snprintf(title, sizeof(title), "M%d %c:%s", arp_track_ + 1, 'A' + arp_pattern_, page);
     else
@@ -9194,6 +9639,35 @@ void Ui::DrawArpScreen()
     DrawBeatIndicator(disp_->Width() - 41, 0, 3);
     disp_->DrawLine(0, 9, disp_->Width() - 1, 9, true);
 
+    if(chord_mode && arp_page_ == 0)
+    {
+        // Nothing to set but the mode: what the keyboard's octaves do.
+        TomThumbDrawText(disp_, 2, 17, "Chord", true);
+        if(!s.on)
+            TomThumbDrawText(disp_, 52, 17, "(arp off)", true);
+        for(int x = 0; x < disp_->Width(); x += 2)
+            disp_->DrawPixel(x, 19, true);
+        static const char* const kKeys[3] = {"C4 up", "C3-B3", "Below"};
+        static const char* const kDo[3]   = {"The chord", "Its type and extras", "Single notes"};
+        for(int i = 0; i < 3; i++)
+        {
+            TomThumbDrawText(disp_, 2, 28 + i * 8, kKeys[i], true);
+            TomThumbDrawText(disp_, 34, 28 + i * 8, kDo[i], true);
+        }
+        DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
+        DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, ArpModeLabel(s.mode), "", "", "");
+        return;
+    }
+    if(chord_mode && arp_page_ == 1)
+    {
+        DrawArpChord(s);
+        return;
+    }
+    if(chord_mode && arp_page_ == 2)
+    {
+        DrawArpChordPlay(s);
+        return;
+    }
     if(arp_page_ == 0)
     {
         // Mode and Latch (the buttons) on top; under them the list K1
@@ -9230,8 +9704,7 @@ void Ui::DrawArpScreen()
         static const char* const kK2Labels[3] = {"Rate", "BPM", "Oct"};
         DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Edit", kRows[arp_setup_sel_], k2_val,
                        kK2Labels[arp_setup_sel_]);
-        DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "", "", "", latch);
-        DrawStarToggle(true, "Gen/Phr", phr);
+        DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, ArpModeLabel(s.mode), "", "", latch);
         return;
     }
     if(arp_page_ == 1)
@@ -9287,10 +9760,19 @@ void Ui::DrawArpScreen()
     // the chord being played dotted. Lock frames the key it's played from.
     const uint16_t mask = Arpeggiator::ScaleMask(s.scale);
     const int      root = ArpLive() ? arp_->Root(ArpInst()) : -1;
-    const int      held = s.lock && root >= 0 ? ((root - s.key) % 12 + 12) % 12 : -1;
+    const int      held = !chord_mode && s.lock && root >= 0 ? ((root - s.key) % 12 + 12) % 12 : -1;
     const bool     held_chord = ArpLive() && arp_->HoldingChord(ArpInst());
     uint16_t       chord      = 0;
-    if(held_chord || (root >= 0 && s.chord != Arpeggiator::kScaleRun))
+    const Arpeggiator::ChordView cv = chord_mode && ArpLive() ? arp_->GetChordView(ArpInst())
+                                                              : Arpeggiator::ChordView{0, -1, 0, {0, 0}, false};
+    if(chord_mode)
+    {
+        int       notes[Arpeggiator::kMaxChordNotes];
+        const int n = cv.sounding ? Arpeggiator::ChordNotes(s, cv.note, cv.kind, notes) : 0;
+        for(int i = 0; i < n; i++)
+            chord |= (uint16_t)(1u << ((notes[i] + cv.transpose - s.key + 36) % 12));
+    }
+    else if(held_chord || (root >= 0 && s.chord != Arpeggiator::kScaleRun))
     {
         int       pool[Arpeggiator::kMaxPool];
         const int n = arp_->CurrentPool(ArpInst(), pool);
@@ -9311,8 +9793,15 @@ void Ui::DrawArpScreen()
             disp_->DrawRect(xa + 2, 15, xa + 6, 25, (mask >> k) & 1 ? false : true, false);
         }
     }
-    char line[32];
-    if(held_chord)
+    char line[40];
+    if(chord_mode)
+    {
+        char name[20] = "";
+        if(cv.note >= 0)
+            Arpeggiator::ChordText(s, cv.note, cv.kind, cv.transpose, name, sizeof(name));
+        snprintf(line, sizeof(line), "%s %s  %s", Arpeggiator::KeyName(s.key), Arpeggiator::ScaleName(s.scale), name);
+    }
+    else if(held_chord)
     {
         char name[12];
         arp_->HeldChordName(ArpInst(), name, sizeof(name));
@@ -9330,8 +9819,9 @@ void Ui::DrawArpScreen()
     snprintf(chord_lab, sizeof(chord_lab), "Chord:%s", Arpeggiator::ChordName(s.chord));
     DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Key", Arpeggiator::KeyName(s.key),
                    Arpeggiator::ScaleName(s.scale), "Scale");
-    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "", "", "", chord_lab);
-    DrawStarToggle(true, "Lock/Follow", !s.lock);
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "", "", "", chord_mode ? "" : chord_lab);
+    if(!chord_mode) // (a chord always fits the key set here)
+        DrawStarToggle(true, "Lock/Follow", !s.lock);
 }
 
 int Ui::SendsChannel(int cell)
@@ -9948,6 +10438,7 @@ void Ui::CaptureSynthSnapshot(PerformanceStore::SynthSnapshot* out)
         d.break_tune_semis   = sample_synth_setup_tune_semis_;
         d.gain01             = sample_synth_->GetGain01();
         d.vel_sens01         = sample_synth_->GetVelSens01();
+        d.max_voices         = sample_synth_->GetMaxVoices();
         d.midi_channel       = sample_drum_midi_channel_;
 
         SelectSampleFace(SampleSynthMode::Voice);
@@ -9962,6 +10453,7 @@ void Ui::CaptureSynthSnapshot(PerformanceStore::SynthSnapshot* out)
         v.mono         = sample_synth_imp_mono_;
         v.gain01       = sample_synth_->GetGain01();
         v.vel_sens01   = sample_synth_->GetVelSens01();
+        v.max_voices   = sample_synth_->GetMaxVoices();
         v.midi_channel = sample_synth_midi_channel_;
         SelectSampleFace(shown);
     }
@@ -13258,6 +13750,7 @@ Ui::EditSnapshot Ui::SampleSynthSnapshot() const
     s.Add(p.mono_choke);
     s.Add(sample_synth_->GetGain01());
     s.Add(sample_synth_->GetVelSens01());
+    s.Add(sample_synth_->GetMaxVoices());
     s.Add(sample_synth_mode_ == SampleSynthMode::Drum ? sample_drum_midi_channel_
                                                       : sample_synth_midi_channel_);
     if(sample_synth_mode_ == SampleSynthMode::Voice)
@@ -13500,12 +13993,19 @@ void Ui::DrawSampleSynthScreen()
             // -- same idiom as DexedParamPage::MIDI's own draw block.
             DrawOscilloscope(12, kFooterDividerY - 2, sample_synth_scope_buf_,
                                sample_synth_scope_capacity_);
-            char sens_val[8];
-            snprintf(sens_val, sizeof(sens_val), "%d%%",
+            char vel_val[8], voices_val[8];
+            snprintf(vel_val, sizeof(vel_val), "%d%%",
                       (int)(sample_synth_->GetVelSens01() * 100.f + 0.5f));
-            DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "MIDI Ch", chan_val, sens_val,
-                             "VelSens");
+            snprintf(voices_val, sizeof(voices_val), "%d", sample_synth_->GetMaxVoices());
+            if(sample_midi_vel_)
+                DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Velocity",
+                               sample_synth_->GetVelSens01() > 0.f ? vel_val : "Off", voices_val,
+                               "Voices");
+            else
+                DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "MIDI Ch", chan_val,
+                               voices_val, "Voices");
             DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "", "", "", "");
+            DrawStarToggle(false, "Ch/Vel", sample_midi_vel_);
             break;
         }
         case SampleSynthParamPage::Capture:
@@ -17183,6 +17683,7 @@ void Ui::TriggerSaveSampleSynthVoiceUserPreset(bool force_new)
     preset.mono       = sample_synth_imp_mono_;
     preset.gain01     = sample_synth_->GetGain01();
     preset.vel_sens01 = sample_synth_->GetVelSens01();
+    preset.max_voices = sample_synth_->GetMaxVoices();
     preset.midi_channel = sample_synth_midi_channel_;
 
     g_audio_suspended = true;
@@ -17243,6 +17744,7 @@ void Ui::ApplySampleSynthVoiceUserPreset(PerformanceStore::SampleSynthVoiceUserP
     sample_synth_->ApplyPreset(preset.params);
     sample_synth_->SetGain01(preset.gain01);
     sample_synth_->SetVelSens01(preset.vel_sens01);
+    sample_synth_->SetMaxVoices((int)preset.max_voices);
     ApplyPresetMidiChannel(preset.midi_channel, &sample_synth_midi_channel_);
     sample_synth_->SetChromaticMono(preset.mono);
     sample_synth_imp_tune_semis_ = preset.tune_semis;
@@ -17279,6 +17781,7 @@ void Ui::TriggerSaveSampleSynthDrumUserPreset(bool force_new)
     preset.break_tune_semis   = sample_synth_setup_tune_semis_;
     preset.gain01             = sample_synth_->GetGain01();
     preset.vel_sens01         = sample_synth_->GetVelSens01();
+    preset.max_voices         = sample_synth_->GetMaxVoices();
     preset.midi_channel       = sample_drum_midi_channel_;
 
     g_audio_suspended = true;
@@ -17333,6 +17836,7 @@ bool Ui::ApplySampleSynthDrumUserPreset(const PerformanceStore::SampleSynthDrumU
     sample_synth_->ApplyPreset(preset.params);
     sample_synth_->SetGain01(preset.gain01);
     sample_synth_->SetVelSens01(preset.vel_sens01);
+    sample_synth_->SetMaxVoices((int)preset.max_voices);
     ApplyPresetMidiChannel(preset.midi_channel, &sample_drum_midi_channel_);
     sample_synth_setup_pending_slices_ = preset.break_divide_count;
     sample_synth_setup_tune_semis_     = preset.break_tune_semis;
@@ -17889,6 +18393,47 @@ void Ui::ResyncKnobs()
     SyncPickupTargets(ctx);
     last_knob_context_ = ctx;
     RearmMoved(); // and a direct knob waits to be turned
+}
+
+Ui::KnobTargets Ui::KnobTargetsNow()
+{
+    // Where the open page's settings are, as knob positions; what the
+    // knobs hold is kept.
+    KnobTargets  t;
+    t.ctx          = CurrentKnobContext();
+    const size_t i = (size_t)t.ctx;
+    const float  h1 = k1_pickup_raw_[i], h2 = k2_pickup_raw_[i];
+    SyncPickupTargets(t.ctx);
+    t.k1              = k1_pickup_raw_[i];
+    t.k2              = k2_pickup_raw_[i];
+    k1_pickup_raw_[i] = h1;
+    k2_pickup_raw_[i] = h2;
+    return t;
+}
+
+void Ui::KnobsLetGo(const KnobTargets& before, bool changed)
+{
+    const KnobTargets now = KnobTargetsNow();
+    if(now.ctx != before.ctx || now.ctx != last_knob_context_)
+        return; // another page: its knobs are seeded on arrival
+    const size_t i = (size_t)now.ctx;
+    if(now.k1 != before.k1)
+    {
+        k1_pickup_raw_[i]     = now.k1;
+        k1_pickup_engaged_[i] = false;
+        changed               = true;
+    }
+    if(now.k2 != before.k2)
+    {
+        k2_pickup_raw_[i]     = now.k2;
+        k2_pickup_engaged_[i] = false;
+        changed               = true;
+    }
+    // Neither writes again until it's turned. A setting read without
+    // pickup has no target to compare, so any change waits for a turn; a
+    // knob that still holds its own carries on from there.
+    if(changed)
+        RearmMoved();
 }
 
 void Ui::FormatPan(float pan01, char* out, size_t out_size)

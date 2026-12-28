@@ -21,37 +21,37 @@ static void RandomSetting(Arpeggiator::Settings& s){
     case 15: s.gate01=0.05f+0.95f*(R(100)/100.f); s.swing01=R(100)/100.f; s.octave=(int8_t)(R(5)-2); break; }
 }
 int main(){
-  Init(120,2); for(int t=0;t<4;t++) LoadTrack(t,R(7));
+  Init(120,2); for(int t=0;t<4;t++) LoadTrack(t,R(8));
   for(int t=0;t<4;t++){ S->seq.RequestCopyPattern(t,1); S->arp.CopyPattern(t,0,1); }
-  for(int e=0;e<Arpeggiator::kInstances;e++){ auto& s = e<7 ? S->arp.Get(e) : S->arp.PatternSettings(e-7,0); s.on=true; }
+  for(int e=0;e<Arpeggiator::kInstances;e++){ auto& s = e<Arpeggiator::kEngines ? S->arp.Get(e) : S->arp.PatternSettings(e-Arpeggiator::kEngines,0); s.on=true; }
   bool down[Arpeggiator::kInstances][128]={}; int keyeng[Arpeggiator::kInstances][128]={};
   static Arpeggiator::SaveEntry buf[Arpeggiator::kSaveEntries];
   double sim=0; int actions=0;
   while(sim<600){
     double dt=(20+R(300))/1000.0; Run(dt); sim+=dt; actions++;
     int a=R(100);
-    int inst=R(Arpeggiator::kInstances); int e = inst<7 ? inst : S->seq.GetEngine(inst-7); int n=36+R(48);
+    int inst=R(Arpeggiator::kInstances); int e = inst<Arpeggiator::kEngines ? inst : S->seq.GetEngine(inst-Arpeggiator::kEngines); int n=36+R(48);
     if(a<35){ if(!down[inst][n]){ LiveKeyOn(inst,e,n,1+R(127)); down[inst][n]=true; keyeng[inst][n]=e; } }
     else if(a<65){ for(int k=0;k<128;k++) if(down[inst][k] && R(2)){ LiveKeyOff(inst,keyeng[inst][k],k); down[inst][k]=false; } }
-    else if(a<85){ auto& s = inst<7 ? S->arp.Get(inst) : S->arp.PatternSettings(inst-7,R(8)); RandomSetting(s); }
+    else if(a<85){ auto& s = inst<Arpeggiator::kEngines ? S->arp.Get(inst) : S->arp.PatternSettings(inst-Arpeggiator::kEngines,R(8)); RandomSetting(s); }
     else if(a<89){ S->seq.RequestPattern(R(4),R(2)); }
     else if(a<91){ SetLooper(!S->looper_enabled); }
     else if(a<93){ S->arp.Save(buf); S->arp.Load(buf,Arpeggiator::kSaveEntries); }
     else if(a<94){ S->arp.Reset(); }
-    else if(a<96){ S->seq.SetEngine(R(4),R(7)); }
+    else if(a<96){ S->seq.SetEngine(R(4),R(8)); }
     else if(a<98){ S->arp.CopyToAllPatterns(R(8),R(8)); }
     else { char nm[16]; S->arp.HeldChordName(inst,nm,16); int pool[Arpeggiator::kMaxPool]; S->arp.CurrentPool(inst,pool); }
   }
   // wind down: release every key, everything off, stop the looper
   for(int i=0;i<Arpeggiator::kInstances;i++) for(int k=0;k<128;k++) if(down[i][k]){ LiveKeyOff(i,keyeng[i][k],k); }
-  for(int e=0;e<7;e++) S->arp.Get(e).on=false;
+  for(int e=0;e<8;e++) S->arp.Get(e).on=false;
   for(int t=0;t<8;t++) for(int p=0;p<8;p++) S->arp.PatternSettings(t,p).on=false;
   SetLooper(false); Run(1.0);
-  int stuck=0, bad=0, ons=0; for(int e=0;e<7;e++) for(int k=0;k<128;k++) stuck+=S->sounding[e][k];
-  for(auto& l: S->log){ if(l.note<0||l.note>127||l.vel<0||l.vel>127||l.engine<0||l.engine>6) bad++; if(l.vel>0) ons++; }
+  int stuck=0, bad=0, ons=0; for(int e=0;e<8;e++) for(int k=0;k<128;k++) stuck+=S->sounding[e][k];
+  for(auto& l: S->log){ if(l.note<0||l.note>127||l.vel<0||l.vel>127||l.engine<0||l.engine>7) bad++; if(l.vel>0) ons++; }
   // double triggers: same engine+note on twice with no off between
-  int dbl=0; { int st[7][128]={}; for(auto& l: S->log){ if(l.vel>0){ if(st[l.engine][l.note]>0) dbl++; st[l.engine][l.note]++; } else if(st[l.engine][l.note]>0) st[l.engine][l.note]--; } }
-  printf("stuck by source:"); for(int src=0;src<300;src++){ int c=0; for(int e=0;e<7;e++) for(int k=0;k<128;k++) c+=S->src_sounding[src][e][k]; if(c) printf(" [%s%d: %d]", src<100?"arp":src<200?"live":"seq", src<100?src:src<200?0:src-200, c); } printf("\n");
+  int dbl=0; { int st[8][128]={}; for(auto& l: S->log){ if(l.vel>0){ if(st[l.engine][l.note]>0) dbl++; st[l.engine][l.note]++; } else if(st[l.engine][l.note]>0) st[l.engine][l.note]--; } }
+  printf("stuck by source:"); for(int src=0;src<300;src++){ int c=0; for(int e=0;e<8;e++) for(int k=0;k<128;k++) c+=S->src_sounding[src][e][k]; if(c) printf(" [%s%d: %d]", src<100?"arp":src<200?"live":"seq", src<100?src:src<200?0:src-200, c); } printf("\n");
   printf("an arp with two notes on at once: %d\n", S->arp_overlap);
   printf("%d actions over %.0fs simulated, %d notes played\n",actions,sim,ons);
   printf("notes left sounding: %d   invalid notes: %d   on-on without off (same engine+note): %d\n",stuck,bad,dbl);

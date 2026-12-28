@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include "voice_shed.h"
 #include "daisysp.h"
 #include "fast_chorus.h"
 #include "synth_lfo.h"
@@ -221,6 +222,12 @@ class SupersawSynth
 
     static constexpr int kMaxVoices     = 16;
     static constexpr int kDefaultVoices = 10;
+    // For VoiceGuard (voice_guard.h), from the audio callback: notes sounding,
+    // the lowest key held, and letting go of one note over a few ms.
+    int  SoundingVoices() const;
+    int  LowestHeldNote() const;
+    bool ShedVoice(int keep_note, bool fast);
+
     void                 SetMaxVoices(int n);
     int                  GetMaxVoices() const { return max_voices_; }
 
@@ -336,7 +343,9 @@ class SupersawSynth
         int   pitch_note = 60;
         uint32_t triggered_at = 0;
         bool     in_chord     = false; // a note of the latest chord (Porta::Chord)
+        bool     shed         = false; // let go by ShedVoice(), fading out
     };
+    VoiceShed::Info ShedInfo(int i) const;
 
     int  FindVoiceForNote(uint8_t note);
     void StartVoice(Voice& v, int note, uint8_t velocity, bool retrigger, bool glide);

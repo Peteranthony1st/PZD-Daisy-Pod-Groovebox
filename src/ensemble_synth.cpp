@@ -204,6 +204,11 @@ void EnsembleSynth::NoteOn(uint8_t note, uint8_t velocity)
             perc_env_ = 1.f; // restart the shared envelope
         v.click_left = click01_ > 0.f ? kClickSamples : 0;
     }
+    if(v.shed)
+    {
+        v.shed = false;
+        v.adsr.SetReleaseTime(GetReleaseSeconds());
+    }
     v.adsr.Retrigger(false);
     v.held_note    = note;
     v.pitch_note   = note;
@@ -290,6 +295,37 @@ void EnsembleSynth::BuildSineWave(float* dst)
 void EnsembleSynth::SetModWheel01(float v01)
 {
     mod_wheel01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01);
+}
+
+// --- Letting go of notes when the CPU runs out (voice_guard.h) ----------
+
+VoiceShed::Info EnsembleSynth::ShedInfo(int i) const
+{
+    const Voice& v = voices_[i];
+    return {!v.shed && (v.held_note >= 0 || v.adsr.IsRunning()), v.held_note >= 0, v.held_note, v.triggered_at};
+}
+
+int EnsembleSynth::SoundingVoices() const
+{
+    return VoiceShed::Count(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+int EnsembleSynth::LowestHeldNote() const
+{
+    return VoiceShed::LowestHeld(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+bool EnsembleSynth::ShedVoice(int keep_note, bool fast)
+{
+    const int i = VoiceShed::Pick(kMaxVoices, keep_note, [this](int k) { return ShedInfo(k); });
+    if(i < 0)
+        return false;
+    Voice& v    = voices_[i];
+    v.shed      = true; // until its next note, which puts Release back
+    v.held_note = -1;
+    v.adsr.SetReleaseTime(fast ? VoiceShed::kFastFadeTau : VoiceShed::kFadeTau);
+    v.adsr.ForceRelease();
+    return true;
 }
 
 void EnsembleSynth::NoteOff(uint8_t note)
@@ -442,7 +478,8 @@ void EnsembleSynth::SetRelease01(float v01)
     release01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01);
     float seconds = 0.002f * powf(4.f / 0.002f, release01_);
     for(int i = 0; i < kMaxVoices; i++)
-        voices_[i].adsr.SetReleaseTime(seconds);
+        if(!voices_[i].shed) // keeps its short fade
+            voices_[i].adsr.SetReleaseTime(seconds);
 }
 
 float EnsembleSynth::GetAttackSeconds() const

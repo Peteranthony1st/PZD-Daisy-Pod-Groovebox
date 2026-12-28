@@ -181,6 +181,7 @@ class MidiSequencer
                           uint32_t len_ticks);
     void RequestSetRoll(int t, int32_t from, int32_t to, uint8_t note, int roll_count,
                         uint32_t len_ticks);
+    static constexpr int kEditQueue = 16;
     // Room left in the queue those go through.
     int EditRoom() const { return kEditQueue - (int)(edit_head_ - edit_tail_); }
     // For drawing (unlocked -- an edit landing mid-frame just draws once
@@ -363,7 +364,6 @@ class MidiSequencer
         int32_t  from, to;
         uint32_t value32, len_ticks;
     };
-    static constexpr int kEditQueue = 16;
     Edit              edits_[kEditQueue];
     volatile uint32_t edit_head_ = 0, edit_tail_ = 0; // UI writes head, Tick() tail
     void PushEdit(const Edit& e);

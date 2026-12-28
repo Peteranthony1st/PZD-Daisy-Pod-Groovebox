@@ -392,7 +392,8 @@ void DexedSynth::NoteOn(uint8_t note, uint8_t velocity)
         voices_[fade_to]           = v;
         voices_[fade_to].held_note = -1;
         voices_[fade_to].sounding_note = -1; // a fading copy is never re-struck
-        voices_[fade_to].fade_left = kStealFadeSamples;
+        if(v.fade_left == 0) // else it's fading already: on from there
+            voices_[fade_to].fade_left = kStealFadeSamples;
     }
     v.fade_left = 0;
     lfo_.keydown();
@@ -414,6 +415,41 @@ void DexedSynth::NoteOn(uint8_t note, uint8_t velocity)
     v.velocity     = velocity;
     v.triggered_at = ++trigger_seq_;
     __enable_irq();
+}
+
+// --- Letting go of notes when the CPU runs out (voice_guard.h) ----------
+
+VoiceShed::Info DexedSynth::ShedInfo(int i)
+{
+    const Voice& v     = voices_[i];
+    const bool   ended = VoiceIsIdle(i);
+    // A held key whose sound has already died away still costs a voice, so
+    // it counts as released: the first to go, and nobody hears it.
+    return {v.fade_left == 0 && (v.held_note >= 0 || !ended), v.held_note >= 0 && !ended, v.held_note,
+            v.triggered_at};
+}
+
+int DexedSynth::SoundingVoices()
+{
+    return VoiceShed::Count(kVoiceSlots, [this](int i) { return ShedInfo(i); });
+}
+
+int DexedSynth::LowestHeldNote()
+{
+    return VoiceShed::LowestHeld(kVoiceSlots, [this](int i) { return ShedInfo(i); });
+}
+
+// Always the steal fade, about 5 ms: short enough for either case.
+bool DexedSynth::ShedVoice(int keep_note, bool)
+{
+    const int i = VoiceShed::Pick(kVoiceSlots, keep_note, [this](int k) { return ShedInfo(k); });
+    if(i < 0)
+        return false;
+    voices_[i].note.keyup();
+    voices_[i].held_note     = -1;
+    voices_[i].sounding_note = -1; // never re-struck
+    voices_[i].fade_left     = kStealFadeSamples;
+    return true;
 }
 
 void DexedSynth::NoteOff(uint8_t note)

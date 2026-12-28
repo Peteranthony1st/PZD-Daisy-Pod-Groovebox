@@ -68,7 +68,7 @@ turn 4
 click
 turn 5</pre></figure>
   <div><h3>Print</h3>
-  <p>Records the track into an audio track, to free the engine or keep a take. K1 picks the audio track; K2 picks This track or every MIDI track (Tracks). Hold B2 to print, and tap it to stop. The MIDI tracks pause afterwards. Past the audio tracks, K1 reaches <strong>Notes</strong>: holding B2 then writes the arp's notes into the track's next empty pattern as real, editable notes.</p></div>
+  <p>Records the track into an audio track, to free the engine or keep a take. K1 picks the audio track; K2 picks This track or every MIDI track, each dry or wet (Tracks). <strong>Dry</strong> records the engine with its own filter and chorus, leaving the audio track's sends to add effects later; <strong>Wet</strong> records the delay and reverb on it too. While a wet print runs, the delay and reverb play for the printed tracks only, and an empty audio track's own sends go to 0. Hold B2 to print, and tap it to stop. The MIDI tracks pause afterwards. DXD-A and DXD-B share one output, so they print, and pause, together. Past the audio tracks, K1 reaches <strong>Notes</strong>: holding B2 then writes the arp's notes into the track's next empty pattern as real, editable notes.</p></div>
 </div>
 
 <h2>The grid</h2>
@@ -88,4 +88,45 @@ turn 5
 click
 turn 6</pre><figcaption>A piano roll: M2 plays DXD-A</figcaption></figure>
   <div><p>If the track's arp is on, its notes show over the keys you recorded: a hollow bar where it plays a note, a line through a recorded key it plays.</p></div>
+</div>
+<div class="side">
+  <figure><pre class="shot" id="m-grid-chord">wait 2000
+turn 5
+click
+turn 3
+tap b1
+click
+tap b1
+tap b1
+click
+turn 3
+knob 1 0.0
+knob 1 0.559
+knob 2 1.0
+knob 2 0.287
+tap b1
+edits
+press b2
+knob 1 0.0
+knob 1 0.095
+edits
+release b2
+knob 1 1.0
+knob 1 0.0
+knob 1 0.088
+knob 2 0.369
+tap b1
+edits
+press b2
+knob 1 0.0
+knob 1 0.095
+edits
+knob 2 0.0
+knob 2 0.395
+edits
+edits
+release b2
+edits</pre><figcaption>A chord track: D minor 7, then G</figcaption></figure>
+  <div><h3>Drawing chords</h3>
+  <p>With the track's arp in Chord mode (Chapter 6), each note from C4 up is a chord. Add one with B1 and its other notes show as hollow bars; the footer names it. Hold B2 and turn K2 to pick from 19 chords, hearing each one, and K1 for its length. The rows from C3 to B3 are named by what they do, Min or 7, and the chord you pick is written there for you, just as if you'd held those keys.</p></div>
 </div>

@@ -8,7 +8,8 @@ TOOLS  = os.path.join(REPO, "tools", "usbtest")
 VOLUME = "/Volumes/PZD"
 
 DEMOS = ["Demo Song", "Dexed", "Ensemble and Organ", "Grains", "Samplers", "Sidechain", "Supersaw"]
-LOOPER_SETTING = 488  # Global|Engines|Looper: songs only play with it on
+LOOPER_SETTING = 490  # Global|Engines|Looper: songs only play with it on
+MASTER_SETTING = 571  # Mixer|MAS|Level, 0-1000000
 
 
 def ms(args):

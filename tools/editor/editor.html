@@ -1358,6 +1358,7 @@ function showValue(i, v, text) {
   for (const w of s.views) if (w.out) w.out.textContent = text;
   if (s.row && s.name === "Release") s.row.hidden = text === "--"; // a drum kit has none
   if (s.group === "Grains") drawWave();
+  if (s.group === "Arp" && (s.name === "On" || s.name === "Mode")) draw(); // the grid's key names
   if (s.card && s.card.graph) graphSoon(s.card);
   if (s.opEg) opEgSoon(s.opEg);
   // An operator switched on or off changes the algorithm's picture.
@@ -1998,6 +1999,12 @@ const rows = () => (drum() ? 24 : 128);
 const rowNote = (r) => (drum() ? 36 + 23 - r : 127 - r); // highest at the top
 const noteRow = (n) => (drum() ? 36 + 23 - n : 127 - n);
 const scale = () => CW / info().step; // pixels per tick
+// A track in Chord mode: its C3..B3 keys pick the chord's type and extras,
+// so they go by those names, as on the Pod.
+const TYPE_KEYS = ["6", "Dim", "7", "Min", "M7", "9", "Maj", "", "Sus", "", "", ""];
+const arpVal = (name) => (settings[findSetting("Arp", "M" + (gt + 1), name)] || {}).val;
+const chordTrack = () => !drum() && arpVal("On") === 1 && arpVal("Mode") === 2;
+const keyName = (n, chords) => (chords && n >= 48 && n < 60 && TYPE_KEYS[n - 48]) || noteName(n);
 
 function parseInfo(m) {
   return { engine: m[2], state: m[3], len: r21(m, 4), step: r21(m, 7), length: m[10], quant: m[11],
@@ -2323,6 +2330,7 @@ function drawRoll() {
     g.fillText(bar ? String(b / 4 + 1) : `${Math.floor(b / 4) + 1}.${b % 4 + 1}`, px + 4, 13);
   }
   // The keys.
+  const chords = chordTrack();
   for (let r = r0; r < r1; r++) {
     const y = RULER + r * RH - sy, n = rowNote(r);
     if (y < RULER - RH) continue;
@@ -2332,7 +2340,7 @@ function drawRoll() {
     g.fillStyle = black ? "#a0a0a6" : "#1c1c1e";
     g.font = "600 10px 'Avenir Next', sans-serif";
     if (drum()) g.fillText(`Pad ${n - 35}`, 6, y + RH / 2 + 4);
-    else if (n % 12 === 0 || RH >= 12) g.fillText(noteName(n), 6, y + RH / 2 + 4);
+    else if (n % 12 === 0 || RH >= 12 || (chords && n >= 48 && n < 60)) g.fillText(keyName(n, chords), 6, y + RH / 2 + 4);
   }
   g.fillStyle = "#111114"; g.fillRect(0, 0, KEYW, RULER);
 }

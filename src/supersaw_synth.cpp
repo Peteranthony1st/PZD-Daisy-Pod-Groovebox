@@ -349,6 +349,11 @@ int SupersawSynth::FindVoiceForNote(uint8_t note)
 // Called with interrupts off (see NoteOn()).
 void SupersawSynth::StartVoice(Voice& v, int note, uint8_t velocity, bool retrigger, bool glide)
 {
+    if(v.shed)
+    {
+        v.shed = false;
+        v.aenv.SetReleaseTime(EnvSeconds(adsr_[kAmpEnv][3]));
+    }
     const bool sounding = v.aenv.IsRunning();
     v.pitch_to          = (float)note;
     if(glide && last_pitch_ >= 0.f)
@@ -417,6 +422,38 @@ void SupersawSynth::NoteOn(uint8_t note, uint8_t velocity)
         StartVoice(voices_[0], note, velocity, retrigger, porta_ != Porta::Off);
     }
     __enable_irq();
+}
+
+// --- Letting go of notes when the CPU runs out (voice_guard.h) ----------
+
+VoiceShed::Info SupersawSynth::ShedInfo(int i) const
+{
+    const Voice& v = voices_[i];
+    return {!v.shed && (v.held_note >= 0 || v.aenv.IsRunning()), v.held_note >= 0, v.held_note, v.triggered_at};
+}
+
+int SupersawSynth::SoundingVoices() const
+{
+    return VoiceShed::Count(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+int SupersawSynth::LowestHeldNote() const
+{
+    return VoiceShed::LowestHeld(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+bool SupersawSynth::ShedVoice(int keep_note, bool fast)
+{
+    const int i = VoiceShed::Pick(kMaxVoices, keep_note, [this](int k) { return ShedInfo(k); });
+    if(i < 0)
+        return false;
+    Voice& v    = voices_[i];
+    v.shed      = true; // until its next note, which puts Release back
+    v.held_note = -1;
+    v.aenv.SetReleaseTime(fast ? VoiceShed::kFastFadeTau : VoiceShed::kFadeTau);
+    v.fenv.ForceRelease();
+    v.aenv.ForceRelease();
+    return true;
 }
 
 void SupersawSynth::NoteOff(uint8_t note)
@@ -902,7 +939,10 @@ void SupersawSynth::SetRelease01(int env, float v01)
 {
     adsr_[env][3] = Clamp01(v01);
     for(auto& v : voices_)
-        (env == kFilterEnv ? v.fenv : v.aenv).SetReleaseTime(EnvSeconds(adsr_[env][3]));
+        if(env == kFilterEnv)
+            v.fenv.SetReleaseTime(EnvSeconds(adsr_[env][3]));
+        else if(!v.shed) // keeps its short fade
+            v.aenv.SetReleaseTime(EnvSeconds(adsr_[env][3]));
 }
 
 void SupersawSynth::SetVelSens01(float v01)

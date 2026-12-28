@@ -65,3 +65,6 @@ extern float g_master_clip_hold;
 // percentage -- the UI multiplies by 100 for display).
 extern float g_cpu_avg_load;
 extern float g_cpu_peak_load;
+// Seconds left of the "!" by that reading: over 0 for a few seconds after
+// VoiceGuard (voice_guard.h) let go of a note.
+extern float g_cpu_shed_hold;

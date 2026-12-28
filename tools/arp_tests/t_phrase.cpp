@@ -13,7 +13,7 @@ static int Run1(int p, int scale, bool lock, int root, int octave, std::vector<N
   LiveKeyOn(1,1,(uint8_t)root,100); double start=S->sample; Run(secs);
   for(int k=0;k<128;k++) if(S->g_arp_key[1][k]) LiveKeyOff(1,1,k);
   s.on=false; Run(0.2);
-  int stuck=0; for(int e=0;e<7;e++) for(int n=0;n<128;n++) stuck+=S->sounding[e][n];
+  int stuck=0; for(int e=0;e<8;e++) for(int n=0;n<128;n++) stuck+=S->sounding[e][n];
   *out=S->log; for(auto& l:*out) l.sample-=start; return stuck;
 }
 int main(){

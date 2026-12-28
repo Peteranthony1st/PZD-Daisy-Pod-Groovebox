@@ -4134,7 +4134,9 @@ struct SampleSynthVoiceUserPresetFileHeader
 // struct's own tail padding lands exactly where gain01 now starts).
 // 3: + midi_channel, appended the same way.
 // 4: + vel_sens01, appended (older files load the default, 50%).
-constexpr uint32_t kSampleSynthVoiceUserPresetFileVersion   = 4;
+// 5: + max_voices, appended (older files load 10).
+constexpr uint32_t kSampleSynthVoiceUserPresetFileVersion   = 5;
+constexpr uint32_t kSampleSynthVoiceUserPresetFileVersionV4 = 4;
 constexpr uint32_t kSampleSynthVoiceUserPresetFileVersionV3 = 3;
 constexpr uint32_t kSampleSynthVoiceUserPresetFileVersionV2 = 2;
 constexpr uint32_t kSampleSynthVoiceUserPresetFileVersionV1 = 1;
@@ -4144,6 +4146,8 @@ constexpr size_t   kSampleSynthVoiceUserPresetV2Size
     = offsetof(SampleSynthVoiceUserPreset, midi_channel);
 constexpr size_t   kSampleSynthVoiceUserPresetV3Size
     = offsetof(SampleSynthVoiceUserPreset, vel_sens01);
+constexpr size_t   kSampleSynthVoiceUserPresetV4Size
+    = offsetof(SampleSynthVoiceUserPreset, max_voices);
 
 // Nested under kSampleSynthFolder ("SAMPLES/DRUM PRESETS/"), same
 // reasoning as SampleSynthVoiceUserPresetFilename() above.
@@ -4162,7 +4166,9 @@ struct SampleSynthDrumUserPresetFileHeader
 // 3: + gain01, appended, same as the voice presets' v2 above.
 // 4: + midi_channel, appended, same as the voice presets' v3.
 // 5: + vel_sens01, appended, as the voice presets' v4 (older files load 0%).
-constexpr uint32_t kSampleSynthDrumUserPresetFileVersion   = 5;
+// 6: + max_voices, appended, as the voice presets' v5.
+constexpr uint32_t kSampleSynthDrumUserPresetFileVersion   = 6;
+constexpr uint32_t kSampleSynthDrumUserPresetFileVersionV5 = 5;
 constexpr uint32_t kSampleSynthDrumUserPresetFileVersionV4 = 4;
 constexpr uint32_t kSampleSynthDrumUserPresetFileVersionV3 = 3;
 constexpr uint32_t kSampleSynthDrumUserPresetFileVersionV2 = 2;
@@ -4172,6 +4178,8 @@ constexpr size_t   kSampleSynthDrumUserPresetV3Size
     = offsetof(SampleSynthDrumUserPreset, midi_channel);
 constexpr size_t   kSampleSynthDrumUserPresetV4Size
     = offsetof(SampleSynthDrumUserPreset, vel_sens01);
+constexpr size_t   kSampleSynthDrumUserPresetV5Size
+    = offsetof(SampleSynthDrumUserPreset, max_voices);
 } // namespace
 
 bool SaveSampleSynthVoiceUserPreset(int slot, const SampleSynthVoiceUserPreset& preset)
@@ -4251,6 +4259,7 @@ bool LoadSampleSynthVoiceUserPreset(int slot, SampleSynthVoiceUserPreset* out_pr
     if(ok
        && (memcmp(hdr.magic, "SVUP", 4) != 0
            || (hdr.version != kSampleSynthVoiceUserPresetFileVersion
+               && hdr.version != kSampleSynthVoiceUserPresetFileVersionV4
                && hdr.version != kSampleSynthVoiceUserPresetFileVersionV3
                && hdr.version != kSampleSynthVoiceUserPresetFileVersionV2
                && hdr.version != kSampleSynthVoiceUserPresetFileVersionV1)))
@@ -4273,6 +4282,8 @@ bool LoadSampleSynthVoiceUserPreset(int slot, SampleSynthVoiceUserPreset* out_pr
                         ? (UINT)kSampleSynthVoiceUserPresetV2Size
                     : hdr.version == kSampleSynthVoiceUserPresetFileVersionV3
                         ? (UINT)kSampleSynthVoiceUserPresetV3Size
+                    : hdr.version == kSampleSynthVoiceUserPresetFileVersionV4
+                        ? (UINT)kSampleSynthVoiceUserPresetV4Size
                         : (UINT)sizeof(data);
         fr = f_read(&file, &data, want, &br);
         ok = fr == FR_OK && br == want;
@@ -4424,6 +4435,7 @@ bool LoadSampleSynthDrumUserPreset(int slot, SampleSynthDrumUserPreset* out_pres
     if(ok
        && (memcmp(hdr.magic, "SDUP", 4) != 0
            || (hdr.version != kSampleSynthDrumUserPresetFileVersion
+               && hdr.version != kSampleSynthDrumUserPresetFileVersionV5
                && hdr.version != kSampleSynthDrumUserPresetFileVersionV4
                && hdr.version != kSampleSynthDrumUserPresetFileVersionV3
                && hdr.version != kSampleSynthDrumUserPresetFileVersionV2)))
@@ -4446,6 +4458,8 @@ bool LoadSampleSynthDrumUserPreset(int slot, SampleSynthDrumUserPreset* out_pres
                         ? (UINT)kSampleSynthDrumUserPresetV3Size
                     : hdr.version == kSampleSynthDrumUserPresetFileVersionV4
                         ? (UINT)kSampleSynthDrumUserPresetV4Size
+                    : hdr.version == kSampleSynthDrumUserPresetFileVersionV5
+                        ? (UINT)kSampleSynthDrumUserPresetV5Size
                         : (UINT)sizeof(data);
         fr = f_read(&file, &data, want, &br);
         ok = fr == FR_OK && br == want;
@@ -7939,7 +7953,7 @@ bool SaveCcMaps(const void* maps, uint32_t count, uint32_t entry_size)
     static CcMapHeader h;
     h = CcMapHeader{};
     memcpy(h.magic, "CCMP", 4);
-    h.version    = 1;
+    h.version    = 2; // 2: the samplers' MIDI page has two sets of knobs, see the Ui constructor
     h.count      = count;
     h.entry_size = entry_size;
     UINT bw;
@@ -7966,7 +7980,7 @@ bool SaveCcMaps(const void* maps, uint32_t count, uint32_t entry_size)
     return ok && close_res == FR_OK;
 }
 
-bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count)
+bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count, uint32_t* out_version)
 {
     if(!card_ready || !maps || !out_count)
         return false;
@@ -7978,7 +7992,7 @@ bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_cou
     UINT    br;
     FRESULT fr = f_read(&file, &h, sizeof(h), &br);
     bool    ok = fr == FR_OK && br == sizeof(h) && memcmp(h.magic, "CCMP", 4) == 0
-              && h.version == 1 && h.entry_size == entry_size && h.count <= max;
+              && (h.version == 1 || h.version == 2) && h.entry_size == entry_size && h.count <= max;
     static uint8_t rec[256];
     ok = ok && entry_size <= sizeof(rec);
     uint32_t n = 0;
@@ -7991,7 +8005,10 @@ bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_cou
     }
     f_close(&file);
     if(ok)
-        *out_count = n;
+    {
+        *out_count   = n;
+        *out_version = h.version;
+    }
     return ok;
 }
 

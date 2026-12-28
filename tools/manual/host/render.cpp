@@ -49,7 +49,7 @@ volatile bool     g_ext_stopped     = false;
 float g_grains_level = 0.f, g_dexed_level = 0.f, g_bypass_level = 0.f, g_master_level = 0.f;
 float g_grains_clip_hold = 0.f, g_dexed_clip_hold = 0.f, g_bypass_clip_hold = 0.f,
       g_master_clip_hold = 0.f;
-float g_cpu_avg_load = 0.f, g_cpu_peak_load = 0.f;
+float g_cpu_avg_load = 0.f, g_cpu_peak_load = 0.f, g_cpu_shed_hold = 0.f;
 namespace Prof
 {
 float g_avg[kNumStages];
@@ -290,6 +290,32 @@ int main(int argc, char** argv)
             char v[64] = {};
             sscanf(line, "%*s %*s %*s %63s", v);
             ui.PushMidiCc((uint8_t)(atoi(a) - 1), (uint8_t)atoi(b), (uint8_t)atoi(v));
+            Step();
+        }
+        else if(c == "keys")
+        {
+            // Keys pressed together on an arp: keys <0-7 an engine's, 8-15 a
+            // track's> <note> ... Tracks' notes land without a strum.
+            const char* p    = line;
+            int         used = 0, note;
+            sscanf(p, "%*s %*s%n", &used);
+            for(p += used; sscanf(p, "%d%n", &note, &used) == 1; p += used)
+                g_arp.KeyDown(atoi(a), (uint8_t)note, 100, true);
+            g_arp.Tick(0, true, System::now_ms);
+            Step();
+        }
+        else if(c == "press" || c == "release")
+        {
+            // A button held down over what comes next (hold: on its own).
+            Switch& s = Control(a);
+            s.pressed = c == "press";
+            s.down_ms = System::now_ms;
+            for(int i = 0; i < 5; i++)
+                Step();
+        }
+        else if(c == "edits") // the grid's edits, into the track
+        {
+            sequencer.Tick(0, 4 * 4 * MidiSequencer::kPpq, false, 0);
             Step();
         }
         else if(c == "lock")

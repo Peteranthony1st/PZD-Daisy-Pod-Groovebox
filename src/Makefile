@@ -1,6 +1,6 @@
 TARGET = main
 
-CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp fast_memset.cpp gain_ramp.cpp output_stage.cpp string_bank.cpp envelope.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp usb_device.cpp editor.cpp
+CPP_SOURCES = main.cpp looper_layer.cpp tempo_clock.cpp ui.cpp performance_store.cpp font_tomthumb.cpp ui_graphics.cpp granular_engine.cpp dexed_synth.cpp dexed_sysex.cpp dexed_factory_data.cpp dattorro_reverb.cpp ensemble_synth.cpp ensemble_factory_data.cpp supersaw_synth.cpp fast_memset.cpp gain_ramp.cpp output_stage.cpp string_bank.cpp envelope.cpp voice_guard.cpp note_queue.cpp ui_supersaw.cpp ui_lfo.cpp ui_midicc.cpp sample_synth.cpp sequencer.cpp arpeggiator.cpp usb_device.cpp editor.cpp
 # msfa (the real DX7 emulation core, vendored from Synth_Dexed -- see
 # msfa/synth.h's own provenance comment).
 CPP_SOURCES += msfa/exp2.cpp msfa/freqlut.cpp msfa/sin.cpp msfa/fm_op_kernel.cpp msfa/fm_core.cpp msfa/env.cpp msfa/pitchenv.cpp msfa/lfo.cpp msfa/porta.cpp msfa/dx7note.cpp msfa/EngineMsfa.cpp
@@ -8,6 +8,10 @@ CPP_SOURCES += msfa/exp2.cpp msfa/freqlut.cpp msfa/sin.cpp msfa/fm_op_kernel.cpp
 # Makefile reads the list.
 ifeq ($(CPU_AUDIT),1)
 CPP_SOURCES += cpu_audit.cpp
+endif
+# make CRASH_CATCH=1 (see below): the same.
+ifeq ($(CRASH_CATCH),1)
+CPP_SOURCES += crash_catch.cpp
 endif
 
 LIBDAISY_DIR = libDaisy
@@ -105,6 +109,14 @@ endif
 # tools/cpu_audit/ (see its README). Never in a release.
 ifeq ($(CPU_AUDIT),1)
 CFLAGS += -DCPU_AUDIT
+endif
+
+# `make CRASH_CATCH=1`: a crash is noted, the Groovebox restarts and
+# tools/cpu_audit/crash.py reads the note (crash_catch.cpp). Its fault
+# handler takes the place of libDaisy's. Never in a release.
+ifeq ($(CRASH_CATCH),1)
+CFLAGS += -DCRASH_CATCH
+LDFLAGS += -Wl,--allow-multiple-definition
 endif
 LDFLAGS += -flto $(OPT)
 

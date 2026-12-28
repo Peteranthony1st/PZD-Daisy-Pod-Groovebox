@@ -208,8 +208,7 @@ def arp_global():
         if s: d.rect(x0,y0,x0+41,y0+7,True,True)
         d.tt(x0+2,b,n,not s); d.rect(x0+16,y0+1,x0+20,y0+5,not s,bool(on)); d.tt(x0+25,b,m if on else "off",not s)
     h="CLICK ENC TO EDIT"; d.tt((W-d.ttw(h))//2,43,h)
-    d.ctrl(FY1,False,FD1,"Engine","DXD-A","",""); d.ctrl(FY2,True,FD2,"On/Off","","","")
-    star_toggle(d,False,"Gen/Phr",False)
+    d.ctrl(FY1,False,FD1,"Engine","DXD-A","",""); d.ctrl(FY2,True,FD2,"On/Off","","","Mode:Gen")
     return d
 def arp_setup():
     d=D(); d.title("DXA:Setup",1)
@@ -220,8 +219,7 @@ def arp_setup():
         y0=22+i*8; s=i==sel
         if s: d.rect(0,y0,W-1,y0+6,True,True)
         d.tt(2,y0+6,l,not s); d.tt(34,y0+6,v,not s)
-    d.ctrl(FY1,False,FD1,"Edit","Tempo","120","BPM"); d.ctrl(FY2,True,FD2,"","","","Latch:On")
-    star_toggle(d,True,"Gen/Phr",False)
+    d.ctrl(FY1,False,FD1,"Edit","Tempo","120","BPM"); d.ctrl(FY2,True,FD2,"Mode:Gen","","","Latch:On")
     return d
 MAJOR=[0,2,4,5,7,9,11]
 def arp_pool(root,key,scale,chord,rng):
@@ -413,8 +411,20 @@ out=sys.argv[1]
 os.makedirs(out,exist_ok=True)
 for fn,n in SCREENS:
     save(fn(),out+'/'+n+'.png')
+# These come from the manual's own pictures, which the firmware draws
+# (tools/manual/build_manual.py first): the newest shot of each, 6x -> 1x.
+import glob
+MANUAL=[('a-chord','arp-chord'),('m-grid-chord','midi-grid-chord')]
+SHOTS=os.path.join(os.path.dirname(os.path.abspath(__file__)),'manual/build/manual/shots')
+class Shot: pass
+for shot,n in MANUAL:
+    found=glob.glob(SHOTS+'/'+shot+'-*.png')
+    if not found: print('no',shot,'picture: build the manual first'); continue
+    im=Image.open(max(found,key=os.path.getmtime)).convert('L'); k=im.width//W
+    d=Shot(); d.p=[[im.getpixel((x*k+k//2,y*k+k//2))<128 for x in range(W)] for y in range(H)]
+    save(d,out+'/'+n+'.png')
 # contact sheet
-ims=[Image.open(out+'/'+n+'.png') for _,n in SCREENS]
+ims=[Image.open(out+'/'+n+'.png') for _,n in SCREENS+MANUAL if os.path.exists(out+'/'+n+'.png')]
 sheet=Image.new('RGB',(396*2+10,(204+10)*((len(ims)+1)//2)),(60,60,60))
 for i,im in enumerate(ims): sheet.paste(im,((i%2)*(406),(i//2)*214))
 sheet.save(out+'/sheet.png')

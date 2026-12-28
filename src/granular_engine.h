@@ -93,6 +93,17 @@ class GranularEngine
     void SetPoly(bool on);
     bool GetPoly() const { return poly_; }
 
+    // For VoiceGuard (voice_guard.h), from the audio callback: fewer grains
+    // at once when the CPU runs short, and one more again when it has room.
+    int  ActiveGrains() const;
+    bool ShedGrains(int count);
+    bool AllowMoreGrains() // false once they're all allowed
+    {
+        if(grain_limit_ < kPoolGrains)
+            grain_limit_++;
+        return grain_limit_ < kPoolGrains;
+    }
+
     // --- Grain Size / Density (GR-1 names). Density is grains per
     // second per voice, 0.5 to 500 Hz on an exponential knob. ----------
     void  SetSize01(float v01);
@@ -406,6 +417,7 @@ class GranularEngine
 
   private:
     static constexpr int kNumVoices  = 4;
+    static constexpr int kFewestGrains = 8; // ShedGrains() stops here
     static constexpr int kPoolGrains = 32;
 
     struct Grain
@@ -494,6 +506,8 @@ class GranularEngine
     Grain grains_[kPoolGrains];
     Grain release_grains_[kPoolGrains];
     float release_fades_[kPoolGrains] = {};
+    // The most grains started: all of them, unless the CPU ran short.
+    int   grain_limit_ = kPoolGrains;
 
     float size01_     = 0.4f;
     float density01_  = 0.5f;

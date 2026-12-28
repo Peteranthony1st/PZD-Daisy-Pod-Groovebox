@@ -544,8 +544,41 @@ float GranularEngine::SpawnIntervalSamples(int sounding) const
     if(rhythm_index_ != 0)
         return ComputeRhythmStepSamples();
     const float hop    = HopSamples();
-    const float fewest = GrainLenSamples() * (float)(sounding > 1 ? sounding : 1) * (1.f / (float)kPoolGrains);
+    const float fewest = GrainLenSamples() * (float)(sounding > 1 ? sounding : 1) * (1.f / (float)grain_limit_);
     return hop > fewest ? hop : fewest;
+}
+
+// --- Fewer grains when the CPU runs out (voice_guard.h) -----------------
+
+int GranularEngine::ActiveGrains() const
+{
+    int n = 0;
+    for(const Grain& g : grains_)
+        n += g.active;
+    return n;
+}
+
+// Every note plays on, thinner: grains start no faster than the lower limit
+// lasts (SpawnIntervalSamples(), with the level made up as Density's is),
+// and the oldest ones over it fade out now, over 2 ms.
+bool GranularEngine::ShedGrains(int count)
+{
+    int active = ActiveGrains();
+    if(active <= kFewestGrains)
+        return false;
+    const int from = active < grain_limit_ ? active : grain_limit_;
+    grain_limit_   = from - count > kFewestGrains ? from - count : kFewestGrains;
+    for(; active > grain_limit_; active--)
+    {
+        int oldest = -1;
+        for(int i = 0; i < kPoolGrains; i++)
+            if(grains_[i].active && (oldest < 0 || grains_[i].phase > grains_[oldest].phase))
+                oldest = i;
+        release_grains_[oldest] = grains_[oldest];
+        release_fades_[oldest]  = 1.f;
+        grains_[oldest].active  = false;
+    }
+    return true;
 }
 
 float GranularEngine::GrainLenSamples() const
@@ -1095,8 +1128,11 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
     if(!any_busy)
         sharing_ = sharing;
     sharing_      = Clampf(sharing, sharing_ - share_step, sharing_ + share_step);
+    // Fewer grains when the CPU's short (ShedGrains()) add up less evenly:
+    // made up in full they'd sound louder, so only to the same loudness.
+    const float most = grain_limit_ == kPoolGrains ? (float)kPoolGrains : sqrtf((float)(grain_limit_ * kPoolGrains));
     float overlap = grain_len / (rhythm_index_ == 0 ? HopSamples() : spawn_interval);
-    overlap       = Clampf(overlap, 1.f, rhythm_index_ == 0 ? (float)kPoolGrains / sharing_ : (float)kPoolGrains);
+    overlap       = Clampf(overlap, 1.f, rhythm_index_ == 0 ? most / sharing_ : (float)kPoolGrains);
     const float overlap_gain = grain_volume01_ / overlap;
     const float level_l      = output_level_ * gain_ * pan_l_gain_;
     const float level_r      = output_level_ * gain_ * pan_r_gain_;

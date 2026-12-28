@@ -2,7 +2,7 @@
 #include <cstdint>
 
 // An arpeggiator per synth engine (main.cpp's SustainEngine order), all on
-// one clock. Two modes:
+// one clock. Three modes:
 //
 //   Generator -- the key pressed builds a pool: the arp's scale from that
 //     note, Range octaves of it. The arp walks the pool: Steps long, moving
@@ -13,8 +13,20 @@
 //     in scale steps (so it's in the arp's scale, and the scale colours
 //     it), each step with its own velocity, length, octave, chance and
 //     ratchet.
+//   Chord -- one key plays a whole chord, at once rather than on a step.
+//     The octave C3..B3 says which: its black keys the type (Dim, Min,
+//     Maj, Sus), its white keys what's added (6, 7, M7, 9 -- any of them
+//     together). C4 and up plays the chord on that key; below C3, plain
+//     single notes. With no type held it's the page's (Type: Auto is the
+//     triad the key and scale have on that note). A type pressed under a
+//     sounding chord changes it, moving only the notes that differ; letting
+//     one go changes nothing. One chord at a time, held as long as its key
+//     (or the pedal). Voicing turns it over (the lowest note up an octave,
+//     or the highest down), Bass adds the root below, Strum and Loose
+//     spread the notes in time. A track records the keys pressed, not the
+//     chord, so all of that can change afterwards.
 //
-// Hold two or more keys and the arp plays that chord instead (over Range
+// In the other two: hold two or more keys and the arp plays that chord instead (over Range
 // octaves): Follow works out the chord in any inversion (E G C is C major)
 // and plays it from its root; Lock plays the notes held, moved onto the
 // scale. As on other arps, a new chord is taken at the next step: the note
@@ -61,8 +73,11 @@ class Arpeggiator
     {
         kGenerator,
         kPhrase,
+        kChord,
         kNumModes
     };
+
+    struct Settings;
 
     // --- Phrase mode ---------------------------------------------------
     // A phrase step: a scale step from the root as in a 7-note scale (0 the
@@ -111,6 +126,49 @@ class Arpeggiator
     };
     static const char* ChordName(int c); // "Triad" ...
     static uint8_t     NextChord(int c);
+
+    // --- Chord mode -----------------------------------------------------
+    static constexpr int kTypeOctave = 48; // C3..B3: the type keys
+    static constexpr int kChordKeys  = 60; // C4 and up: chords
+    enum ChordType : uint8_t
+    {
+        kTypeAuto,
+        kTypeMaj,
+        kTypeMin,
+        kTypeSus,
+        kTypeDim,
+        kNumTypes
+    };
+    static constexpr int     kNumExtras = 5; // Off, 6, 7, M7, 9
+    static constexpr uint8_t kNumStrumDirs = 3; // Up, Down, Up/Dn
+    static constexpr int     kMaxVoicing = 6, kMaxBass = 2, kMaxStrumMs = 120;
+    static const char* TypeName(int t);     // "Auto" ...
+    static const char* ExtraName(int x);    // "Off" ...
+    static const char* StrumDirName(int d); // "Up" ...
+    static const char* BassName(int b);     // "Off", "Root", "Low"
+    // What a type-octave key does (0 = C .. 11 = B): "Dim", "7"...; nullptr
+    // if nothing.
+    static const char* TypeKeyName(int k);
+    static bool        IsTypeKey(int k) { return k == 1 || k == 3 || k == 6 || k == 8; }
+    // A chord's kind: a type and what's added (bit 0 a 6, 1 a 7, 2 a M7,
+    // 3 a 9).
+    struct ChordKind
+    {
+        uint8_t type, extras;
+    };
+    static constexpr int kMaxChordNotes = 8; // three, four extras, a bass
+    // The kind for the type keys held (bit k: key k), or the settings' own.
+    // latest: the type key pressed last, if more than one's down (-1: any).
+    static ChordKind KindFor(const Settings& s, uint16_t keys, int latest = -1);
+    // The chord on key `note`, bass first if there is one (*bass says so),
+    // then lowest first; returns how many notes.
+    static int ChordNotes(const Settings& s, int note, ChordKind k, int* out, bool* bass = nullptr);
+    // Its name ("Dm7"); transpose: semitones the notes are moved by.
+    static void ChordText(const Settings& s, int note, ChordKind k, int transpose, char* out, int size);
+    static void KindText(ChordKind k, char* out, int size); // "Min 7"
+    // The chords the MIDI grid picks from, each as the type keys to hold.
+    static constexpr int kNumPicks = 19;
+    static uint16_t      PickKeys(int i);
 
     // --- Feel ------------------------------------------------------------
     static constexpr int kNumVariations = 100; // 0 = straight
@@ -165,6 +223,14 @@ class Arpeggiator
         bool    lock  = false; // false = Follow
         uint8_t range = 2;     // octaves, 1..kMaxRange
         uint8_t chord = kTriad;
+        // Chord mode
+        uint8_t chord_type  = kTypeAuto; // with no type key held
+        uint8_t chord_extra = 0;         // ... an index, see ExtraName()
+        int8_t  voicing     = 0;         // times turned over, up or down
+        uint8_t bass        = 0;         // see BassName()
+        uint8_t strum_ms    = 0;         // between one note and the next
+        uint8_t loose       = 0;         // percent
+        uint8_t strum_dir   = 0;
     };
     // The pool for a key pressed (lowest first); returns its size.
     static int PoolNotes(const Settings& s, int from, int* out);
@@ -218,9 +284,11 @@ class Arpeggiator
         uint8_t phrase, variation, key, scale, lock, range, chord, own;
         float   gate01, swing01;
         int8_t  octave; // the phrase's
-        uint8_t reserved[7];
+        uint8_t chord_type, chord_extra;
+        int8_t  voicing;
+        uint8_t bass, strum_ms, loose, strum_dir;
     };
-    static_assert(sizeof(SaveEntry) == 32, "SaveEntry is a file format: append inside reserved[]");
+    static_assert(sizeof(SaveEntry) == 32, "SaveEntry is a file format, and full");
     static constexpr int kSaveEntries = kEngines + kTracks * kPatterns;
     void Save(SaveEntry* out) const;
     void Load(const SaveEntry* in, int n);
@@ -243,7 +311,11 @@ class Arpeggiator
         uint32_t tick, length; // length may run past the end (it wraps)
         uint8_t  note, velocity;
     };
-    int Render(const Settings& s, const KeyEvent* ev, int n, uint32_t len, RenderedNote* out, int max);
+    // ms_per_tick (the tempo) and transpose (which `ev` has had) matter only
+    // to Chord mode: its strum is in ms, and its keys mean what they did
+    // before the transpose.
+    int Render(const Settings& s, const KeyEvent* ev, int n, uint32_t len, RenderedNote* out, int max,
+               float ms_per_tick = 1.f, int transpose = 0);
     // For drawing: the step last played (-1 = stopped) and the key the
     // arp plays from (-1 = none yet).
     int LastStep(int e) const { return arps_[e].active ? arps_[e].last_step : -1; }
@@ -255,14 +327,29 @@ class Arpeggiator
     // The held chord's name for display ("Am7", "F/C"...); "" if none.
     void HeldChordName(int e, char* out, int size) const;
 
+    // Chord mode, for drawing: the type keys down, and the last chord
+    // played (note before its transpose; -1 = none yet).
+    struct ChordView
+    {
+        uint16_t  keys;
+        int       note, transpose;
+        ChordKind kind;
+        bool      sounding;
+    };
+    ChordView GetChordView(int e) const;
+
     using NoteFn = void (*)(int engine, uint8_t note, uint8_t velocity); // vel 0 = off
     void Init(NoteFn fn) { note_fn_ = fn; }
 
     // --- Control interrupt ------------------------------------------------
     // at_once: the keys come together, no strum to wait out (a track's
-    // notes, which land on the same tick).
-    void KeyDown(int e, uint8_t note, uint8_t velocity, bool at_once = false);
+    // notes, which land on the same tick). transpose: semitones the note's
+    // been moved by its track, which Chord mode takes back off to tell the
+    // type octave from the chords.
+    void KeyDown(int e, uint8_t note, uint8_t velocity, bool at_once = false, int transpose = 0);
     void KeyUp(int e, uint8_t note, bool at_once = false);
+    // The sustain pedal, for Chord mode's keys played live.
+    void SetPedal(int e, bool down);
     // abs_tick: ticks since the clock started, never wrapping (the loop
     // position when the looper runs, so steps land on the beat grid);
     // running: it's advancing; now_ms: the time (for the strum window).
@@ -314,7 +401,38 @@ class Arpeggiator
         int      ratchet_len   = 0;
         uint8_t  ratchet_vel   = 0;
         int      ratchet_note  = -1;
+        // Chord mode (root: the chord's key, struck: the plain notes
+        // sounding, step: chords since the track's top).
+        struct Voice
+        {
+            uint8_t  note, velocity;
+            uint8_t  state; // 0 free, 1 waiting for its strum, 2 sounding
+            uint16_t delay; // ms after the chord
+        };
+        Voice     voices[kMaxChordNotes] = {};
+        uint32_t  chord_ms    = 0;     // when it was played
+        uint16_t  type_keys   = 0;     // the type keys down
+        uint8_t   type_src[12] = {};   // ... the note holding each, + 1
+        int8_t    type_last   = -1;    // the type pressed last
+        int8_t    transpose   = 0;     // of root
+        int16_t   shown_note  = -1;    // see ChordView
+        ChordKind shown       = {0, 0};
+        bool      chord_mode  = false; // this State is a chord's, not an arp's
+        bool      chord_down  = false; // a chord is held
+        bool      strike      = false; // it's still to be played (next Tick())
+        bool      reform      = false; // its type changed
+        int8_t    voiced      = 0;     // the Voicing and Bass it's played with
+        bool      pedal       = false;
+        bool      pedal_holds = false; // the key's up, the pedal has it
     };
+    void SyncMode(int e);
+    void ChordKeyDown(int e, uint8_t note, uint8_t velocity, int transpose);
+    void ChordKeyUp(int e, uint8_t note, bool at_once);
+    void ChordTick(int e);
+    void ChordRelease(int e); // its notes end
+    void PlainOff(int e, int note);
+    void VoiceOff(State& a, int e, int v);
+    bool VoiceSounding(const State& a, int note) const;
     int  StepTicks(const Settings& s) const;
     void NoteOff(int e);
     void NoteOn(int e, int note, int velocity, uint64_t now, int len);

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "voice_shed.h"
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
@@ -7,7 +8,7 @@
 #include "envelope.h"
 #include "looper_layer.h" // FilterMode, kFilterMinHz/kFilterMaxHz
 
-// A 10-voice polyphonic sample player -- the third synth engine
+// A polyphonic sample player (10 voices, or up to 16) -- the third synth engine
 // alongside DexedSynth (FM) and GranularEngine (granular texture).
 // Combines two proven patterns already in this codebase rather than
 // inventing new ones: DexedSynth's own Voice[]/FindVoiceForNote()
@@ -32,7 +33,8 @@ class SampleSynth
   public:
     void Init(float sample_rate);
 
-    static constexpr int kMaxVoices = 10;
+    static constexpr int kMaxVoices     = 16;
+    static constexpr int kDefaultVoices = 10;
     static constexpr size_t kMaxProcessBlock = 256; // Process()'s largest block
     // 24, not some rounder number -- matches the real OP-1/OP-XY drum
     // engine's own 24-slot layout exactly, so an authentic multi-sample
@@ -185,7 +187,7 @@ class SampleSynth
 
     // How much a note's velocity sets its level: 0 = every hit at full
     // level (as before this existed), 1 = soft hits down to silence. Its
-    // own setting per engine (SMPVO/SMPDR's MIDI page K2), kept with the
+    // own setting per engine (SMPVO/SMPDR's MIDI page, B2 then K1), kept with the
     // User presets like Gain rather than in SampleSynthPresetData. Applies
     // from the next note. SMPVO starts at 50%; SMPDR at 0%, so a kit plays
     // every hit at full level until it's turned up (main.cpp sets it).
@@ -193,6 +195,18 @@ class SampleSynth
     static constexpr float kDefaultDrumVelSens01 = 0.f;
     void  SetVelSens01(float v01) { vel_sens01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01); }
     float GetVelSens01() const { return vel_sens01_; }
+
+    // Most notes at once, 1..kMaxVoices (the MIDI page's K2), as Ensemble's.
+    // Kept with the User presets, like Vel Sens. Turning it down releases
+    // held notes above it; a one-shot already ringing plays to its end.
+    void SetMaxVoices(int n);
+    int  GetMaxVoices() const { return max_voices_; }
+
+    // For VoiceGuard (voice_guard.h), from the audio callback: notes sounding,
+    // the lowest key held, and letting go of one note over a few ms.
+    int  SoundingVoices() const;
+    int  LowestHeldNote() const;
+    bool ShedVoice(int keep_note, bool fast);
 
     // --- Reverb/delay send -- identical shape to DexedSynth/
     // GranularEngine's own, same shared buses in main.cpp. -----------
@@ -314,9 +328,12 @@ class SampleSynth
         double        read_pos     = 0.0; // a float runs out of digits (and off pitch) seconds in
         float         read_inc     = 1.f;
         Envelope      adsr;
+        bool          shed         = false; // let go by ShedVoice(), fading out
     };
+    VoiceShed::Info ShedInfo(int i) const;
     Voice    voices_[kMaxVoices];
     uint32_t trigger_seq_ = 0;
+    int      max_voices_  = kDefaultVoices;
 
     int FindVoiceForNote(uint8_t note);
     // Renders one voice's own next sample (clamp-at-ends linear

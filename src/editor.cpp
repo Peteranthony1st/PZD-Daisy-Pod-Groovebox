@@ -1,4 +1,7 @@
 #include "editor.h"
+#ifdef CRASH_CATCH
+#include "crash_catch.h"
+#endif
 #include <cstdio>
 #include <cstring>
 #include <cmath>
@@ -503,6 +506,8 @@ constexpr Setting kSmpvo[] = {
      TSET(SS, s->SetChromaticMono(v > 0.5f)), NoText},
     {"Setup", "Velocity", kLevel, 0, 0, "", 0, TGET(SS, s->GetVelSens01()), TSET(SS, s->SetVelSens01(v)),
      TSHOW(SS, s->GetVelSens01() > 0.f ? Pct(s->GetVelSens01(), o, n) : (void)snprintf(o, n, "Off"))},
+    {"Setup", "Max voices", kNumber, 1, SS::kMaxVoices, "", 0, TGET(SS, s->GetMaxVoices()),
+     TSET(SS, s->SetMaxVoices((int)v)), TSHOW(SS, snprintf(o, n, "%d", s->GetMaxVoices()))},
 };
 // SMPDR's Release: "--" for a drum kit, which has none, and the editor
 // hides the row.
@@ -523,6 +528,8 @@ constexpr Setting kSmpdr[] = {
      TSET(SS, s->SetMonoChoke(v > 0.5f)), NoText},
     {"Setup", "Velocity", kLevel, 0, 0, "", 0, TGET(SS, s->GetVelSens01()), TSET(SS, s->SetVelSens01(v)),
      TSHOW(SS, s->GetVelSens01() > 0.f ? Pct(s->GetVelSens01(), o, n) : (void)snprintf(o, n, "Off"))},
+    {"Setup", "Max voices", kNumber, 1, SS::kMaxVoices, "", 0, TGET(SS, s->GetMaxVoices()),
+     TSET(SS, s->SetMaxVoices((int)v)), TSHOW(SS, snprintf(o, n, "%d", s->GetMaxVoices()))},
 };
 
 #undef TGET
@@ -545,6 +552,10 @@ constexpr Setting kSmpdr[] = {
 // Duck and Arp pages do -- a friend of Ui for that.
 struct EditorUi
 {
+    // Around a message: the open page's knobs let go of what it changed.
+    static Ui::KnobTargets KnobsBefore(Ui* u) { return u->KnobTargetsNow(); }
+    static void KnobsAfter(Ui* u, const Ui::KnobTargets& b, bool changed) { u->KnobsLetGo(b, changed); }
+
 #define UGET(expr) [](void* p, int a) -> float { Ui* u = (Ui*)p; (void)a; return (float)(expr); }
 #define USET(stmt) [](void* p, int a, float v) { Ui* u = (Ui*)p; (void)a; stmt; }
 #define USHOW(stmt) [](void* p, int a, char* o, size_t n) { Ui* u = (Ui*)p; (void)a; stmt; }
@@ -747,7 +758,7 @@ struct EditorUi
     }
 #define ARP_ROWS(e, col)                                                                          \
     {col, "On", kSwitch, 0, 1, "Off|On", e, UGET(ArpR(u, a).on ? 1 : 0), USET(ArpW(u, a).on = v > 0.5f), NoText}, \
-    {col, "Mode", kSwitch, 0, 1, "Gen|Phrase", e, UGET(ArpR(u, a).mode), USET(ArpW(u, a).mode = (uint8_t)v), NoText}, \
+    {col, "Mode", kChoice, 0, Arpeggiator::kNumModes - 1, "Gen|Phrase|Chord", e, UGET(ArpR(u, a).mode), USET(ArpW(u, a).mode = (uint8_t)v), NoText}, \
     {col, "Rate", kNumber, 0, Arpeggiator::kNumRates - 1, "", e, UGET(ArpR(u, a).rate),            \
      USET(ArpW(u, a).rate = (uint8_t)v), USHOW(snprintf(o, n, "%s", Arpeggiator::RateName(ArpR(u, a).rate)))}, \
     {col, "Latch", kSwitch, 0, 1, "Off|On", e, UGET(ArpR(u, a).latch ? 1 : 0), USET(ArpW(u, a).latch = v > 0.5f), NoText}, \
@@ -780,7 +791,21 @@ struct EditorUi
     {col, "Range", kNumber, 1, Arpeggiator::kMaxRange, "", e, UGET(ArpR(u, a).range),              \
      USET(ArpW(u, a).range = (uint8_t)v), USHOW(snprintf(o, n, "%d oct", ArpR(u, a).range))},      \
     {col, "Chord", kNumber, 0, Arpeggiator::kNumChords - 1, "", e, UGET(ArpR(u, a).chord),         \
-     USET(ArpW(u, a).chord = (uint8_t)v), USHOW(snprintf(o, n, "%s", Arpeggiator::ChordName(ArpR(u, a).chord)))}
+     USET(ArpW(u, a).chord = (uint8_t)v), USHOW(snprintf(o, n, "%s", Arpeggiator::ChordName(ArpR(u, a).chord)))}, \
+    {col, "Chord type", kChoice, 0, Arpeggiator::kNumTypes - 1, "Auto|Maj|Min|Sus|Dim", e, UGET(ArpR(u, a).chord_type), \
+     USET(ArpW(u, a).chord_type = (uint8_t)v), NoText},                                            \
+    {col, "Chord extra", kChoice, 0, Arpeggiator::kNumExtras - 1, "Off|6|7|M7|9", e, UGET(ArpR(u, a).chord_extra), \
+     USET(ArpW(u, a).chord_extra = (uint8_t)v), NoText},                                           \
+    {col, "Voicing", kNumber, -Arpeggiator::kMaxVoicing, Arpeggiator::kMaxVoicing, "", e, UGET(ArpR(u, a).voicing), \
+     USET(ArpW(u, a).voicing = (int8_t)v), USHOW(snprintf(o, n, "%+d", ArpR(u, a).voicing))},      \
+    {col, "Chord bass", kChoice, 0, Arpeggiator::kMaxBass, "Off|Root|Low", e, UGET(ArpR(u, a).bass), \
+     USET(ArpW(u, a).bass = (uint8_t)v), NoText},                                                  \
+    {col, "Strum", kNumber, 0, Arpeggiator::kMaxStrumMs, "", e, UGET(ArpR(u, a).strum_ms),         \
+     USET(ArpW(u, a).strum_ms = (uint8_t)v), USHOW(snprintf(o, n, "%dms", ArpR(u, a).strum_ms))},  \
+    {col, "Loose", kNumber, 0, 100, "", e, UGET(ArpR(u, a).loose),                                 \
+     USET(ArpW(u, a).loose = (uint8_t)v), USHOW(snprintf(o, n, "%d%%", ArpR(u, a).loose))},        \
+    {col, "Strum dir", kChoice, 0, Arpeggiator::kNumStrumDirs - 1, "Up|Down|Up/Dn", e, UGET(ArpR(u, a).strum_dir), \
+     USET(ArpW(u, a).strum_dir = (uint8_t)v), NoText}
     static constexpr Setting kArp[] = {
         ARP_ROWS(MidiSequencer::kGrains, "GR"),   ARP_ROWS(MidiSequencer::kDexedA, "DXA"),
         ARP_ROWS(MidiSequencer::kDexedB, "DXB"),  ARP_ROWS(MidiSequencer::kEnsemble, "ENS"),
@@ -2201,7 +2226,7 @@ void HandleSong(uint8_t command, const uint8_t* m, size_t len)
         EditorUi::LaunchScene(g_ui, m[0]);
 }
 
-void Handle(const uint8_t* m, size_t len)
+void HandleMessage(const uint8_t* m, size_t len)
 {
     if(len < 4 || memcmp(m, kId, 3) != 0)
         return;
@@ -2217,6 +2242,19 @@ void Handle(const uint8_t* m, size_t len)
         for(int i = 0; i < n; i++)
             Num21(out[i]);
         End();
+        return;
+    }
+#endif
+#ifdef CRASH_CATCH
+    if(command == 0x64) // the last crash (make CRASH_CATCH=1): 64 the first half, 64 02 the second; 64 01 clears it
+    {
+        Begin(0x65);
+        const int from = len >= 5 && m[4] == 2 ? 29 : 0;
+        for(int i = from; i < from + 29; i++)
+            Num21(CrashRead(i));
+        End();
+        if(len >= 5 && m[4] == 1)
+            CrashClear();
         return;
     }
 #endif
@@ -2318,6 +2356,22 @@ void Handle(const uint8_t* m, size_t len)
         }
         SendValue(i); // as the Pod has it now
     }
+}
+
+void Handle(const uint8_t* m, size_t len)
+{
+    // What may move a setting: a value, a track's edit, a sound or a scene.
+    const uint8_t command = len >= 4 ? m[3] : 0;
+    if(!g_ui || !(command == 0x07 || (command >= 0x10 && command < 0x60)))
+    {
+        HandleMessage(m, len);
+        return;
+    }
+    const int      i      = command == 0x07 && len >= 6 ? (int)Read14(m + 4) : kCount;
+    const uint32_t was    = i < kCount ? Encoded(i) : 0;
+    const auto     before = EditorUi::KnobsBefore(g_ui);
+    HandleMessage(m, len);
+    EditorUi::KnobsAfter(g_ui, before, i < kCount && Encoded(i) != was);
 }
 } // namespace
 

@@ -2,6 +2,8 @@
 #include "pan_law.h"
 #include "gain_ramp.h"
 #include "profiler.h"
+#include "voice_guard.h"
+#include "note_queue.h"
 #include "fast_math.h"
 #include "svf_setup.h"
 #include "daisy_pod.h"
@@ -31,6 +33,9 @@
 #include "editor.h"
 #ifdef CPU_AUDIT
 #include "cpu_audit.h"
+#endif
+#ifdef CRASH_CATCH
+#include "crash_catch.h"
 #endif
 
 using namespace daisy;
@@ -279,6 +284,10 @@ SampleSynth DSY_DTCM_BSS sample_synth;
 // Sound can play at the same time, each on its own MIDI channel.
 SampleSynth DSY_DTCM_BSS sample_drum;
 
+// Lets go of notes when they'd need more CPU than there is.
+VoiceGuard g_voice_guard;
+static NoteQueue g_note_queue;
+
 // The engines above (and Dexed's FM lookup tables, see msfa/synth.h's
 // TABLE_MEM) live in DTCMRAM -- see DSY_DTCM_BSS in itcm.h. Startup only
 // zeroes ordinary .bss, so clear that section here, as the very first
@@ -350,6 +359,7 @@ daisy::CpuLoadMeter g_cpu_meter_avg;
 daisy::CpuLoadMeter g_cpu_meter_peak;
 float               g_cpu_avg_load  = 0.f;
 float               g_cpu_peak_load = 0.f;
+float               g_cpu_shed_hold = 0.f;
 
 // Same threshold/hold convention as LooperLayer's own clip_hold_ (see
 // its doc comment) -- kept here rather than shared with it, since each
@@ -450,6 +460,8 @@ static inline void FinishCpuMeterBlock(size_t size, float sample_rate)
     g_cpu_avg_load  = g_cpu_meter_avg.GetAvgCpuLoad();
     g_cpu_peak_load = g_cpu_meter_peak.GetMaxCpuLoad();
 
+    if(g_cpu_shed_hold > 0.f)
+        g_cpu_shed_hold -= (float)size / sample_rate;
     g_cpu_peak_reset_countdown -= (float)size / sample_rate;
     if(g_cpu_peak_reset_countdown <= 0.f)
     {
@@ -576,7 +588,7 @@ static void DuckNote(int track, int engine, uint8_t note)
         g_duck_note_triggers = g_duck_note_triggers + 1;
 }
 
-static void EngineNoteOn(int e, uint8_t note, uint8_t velocity, int track = -1)
+static void StartNote(int e, uint8_t note, uint8_t velocity, int track)
 {
     DuckNote(track, e, note);
     switch(e)
@@ -592,7 +604,7 @@ static void EngineNoteOn(int e, uint8_t note, uint8_t velocity, int track = -1)
     }
 }
 
-static void EngineNoteOff(int e, uint8_t note)
+static void StopNote(int e, uint8_t note)
 {
     switch(e)
     {
@@ -607,10 +619,26 @@ static void EngineNoteOff(int e, uint8_t note)
     }
 }
 
+// Every note goes through here: at once when the CPU has room for it, a few
+// milliseconds later when it hasn't (see note_queue.h).
+static void EngineNoteOn(int e, uint8_t note, uint8_t velocity, int track = -1)
+{
+    if(g_audio_suspended) // nothing plays, so there's no load to go by
+        StartNote(e, note, velocity, track);
+    else
+        g_note_queue.On(e, note, velocity, track, System::GetNow());
+}
+
+static void EngineNoteOff(int e, uint8_t note)
+{
+    g_note_queue.Off(e, note);
+}
+
 // Also forgets anything the pedal was holding, so a panic or CC 123
 // can't leave a note waiting for a pedal-up that releases it later.
 static void EngineAllNotesOff(int e)
 {
+    g_note_queue.AllOff(e);
     switch(e)
     {
         case kSusGrains: granular.AllNotesOff(); break;
@@ -988,40 +1016,46 @@ static void ArpTick(uint32_t seq_tick, uint32_t loop_ticks, bool seq_running)
             g_arp.TrackLoopStart(t);
         track_pos[t] = pos;
     }
+    // The sustain pedal, for Chord mode (an arp's own notes don't hold).
+    for(int a = 0; a < Arpeggiator::kInstances; a++)
+        g_arp.SetPedal(a, g_sus_pedal[ArpEngine(a)]);
     g_arp.Tick(tick, true, System::GetNow());
 }
 
 // The MIDI grid's preview (see Ui::PreviewSeq()): the note under the
-// cursor, sounded for kPreviewMs straight on the track's engine -- not its
+// cursor (on a chord track, the chord it plays), sounded for kPreviewMs straight on the track's engine -- not its
 // arp, so it's the pitch itself that's heard. A new one cuts the last.
 static void GridPreview()
 {
     static constexpr uint32_t kPreviewMs = 250;
     static uint32_t           seen       = 0;
-    static int                engine = -1, note = 0;
+    static int                engine = -1, count = 0;
+    static uint8_t            notes[Arpeggiator::kMaxChordNotes];
+    const auto                stop = [&] {
+        for(int i = 0; engine >= 0 && i < count; i++)
+            EngineNoteOff(engine, notes[i]);
+        engine = -1;
+    };
     static uint32_t           off_at = 0;
     const uint32_t            now    = System::GetNow();
     const uint32_t            seq    = ui.PreviewSeq();
     if(seq != seen)
     {
         seen = seq;
-        if(engine >= 0)
-            EngineNoteOff(engine, (uint8_t)note);
+        stop();
         int vel;
-        ui.GetPreview(&engine, &note, &vel);
-        if(engine < 0 || engine >= kSusEngines || note < 0 || note > 127)
+        count = ui.GetPreview(&engine, notes, &vel);
+        if(engine < 0 || engine >= kSusEngines)
             engine = -1;
         else
         {
-            EngineNoteOn(engine, (uint8_t)note, (uint8_t)vel);
+            for(int i = 0; i < count; i++)
+                EngineNoteOn(engine, notes[i], (uint8_t)vel);
             off_at = now + kPreviewMs;
         }
     }
     else if(engine >= 0 && (int32_t)(now - off_at) >= 0)
-    {
-        EngineNoteOff(engine, (uint8_t)note);
-        engine = -1;
-    }
+        stop();
 }
 
 // A track's note: through the track's arp if its pattern has one on.
@@ -1037,7 +1071,8 @@ static void SeqNote(int track, int engine, uint8_t note, uint8_t velocity)
     {
         g_seq_arp_note[track][note] = g_arp.IsOn(arp);
         if(g_seq_arp_note[track][note])
-            g_arp.KeyDown(arp, note, velocity, true); // a chord's notes land together
+            // A chord's notes land together.
+            g_arp.KeyDown(arp, note, velocity, true, sequencer.GetTranspose(track));
         else
         {
             EngineNoteOn(engine, note, velocity, track);
@@ -1142,6 +1177,12 @@ static void EditorControl(int kind, int target, int what, int value)
 
 void ControlTimerCallback(void*)
 {
+#ifdef CPU_AUDIT
+    g_audit_ticks++;
+#endif
+#ifdef CRASH_CATCH
+    CrashTick();
+#endif
     hw.ProcessAllControls();
     g_encoder_pos += hw.encoder.Increment();
     if(hw.encoder.FallingEdge())
@@ -1414,6 +1455,10 @@ void ControlTimerCallback(void*)
     sequencer.Tick(seq_tick, seq_loop, seq_running, g_seq_record_starts);
     ArpTick(seq_tick, seq_loop, seq_running);
     GridPreview();
+    if(g_audio_suspended)
+        g_note_queue.Clear();
+    else
+        g_note_queue.Tick(System::GetNow()); // the notes that had to wait
     UsbFlush();
 }
 
@@ -1593,9 +1638,32 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // buffers first, so DuckDone() can duck them with it.
     static float duck_gain[256];
     static float ch_rev_l[256], ch_rev_r[256], ch_dly_l[256], ch_dly_r[256];
+    // A wet print (see Ui::StartSeqPrint()) has the shared delay and reverb
+    // to itself, from its count-in on: every channel it doesn't print has
+    // its sends faded out here (over 10 ms), and back in when it's done.
+    static float print_others = 1.f; // the other channels' sends
+    const int    print_layer  = ui.GetSeqPrintLayer();
+    const bool   print_wet    = print_layer >= 0 && ui.GetSeqPrintWet();
+    const float  others_from  = print_others;
+    print_others += print_wet ? -0.125f : 0.125f;
+    print_others = print_others < 0.f ? 0.f : print_others > 1.f ? 1.f : print_others;
+    const bool others_held = others_from < 1.f || print_others < 1.f;
+    // Which channels print; kept while the sends fade back in after it.
+    static uint32_t print_channels = 0;
+    if(print_wet)
+    {
+        print_channels = 0;
+        for(int e = 0; e < MidiSequencer::kNumEngines; e++)
+            if(ui.GetSeqPrintMask() & (1u << e))
+                print_channels |= 1u << Duck::EngineChannel(e);
+    }
+    float send_from = 1.f, send_step = 0.f; // this channel's sends, for DuckDone()
     auto DuckGain = [&](int ch, size_t n) -> bool {
-        const float a = g_duck_amount[ch];
-        if(a <= 0.f || !g_duck_dipping)
+        const float a    = g_duck_dipping ? g_duck_amount[ch] : 0.f;
+        const bool  held = others_held && (print_channels & (1u << ch)) == 0;
+        send_from        = held ? others_from : 1.f;
+        send_step        = held ? (print_others - others_from) / (float)n : 0.f;
+        if(a <= 0.f && !held)
             return false; // nothing to do: the block runs as if Duck were off
         for(size_t i = 0; i < n; i++)
             duck_gain[i] = 1.f - a * g_duck_depth[i];
@@ -1621,10 +1689,11 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             const float g = duck_gain[i];
             l[i] *= g;
             r[i] *= g;
-            reverb_send_l[i] += ch_rev_l[i] * g;
-            reverb_send_r[i] += ch_rev_r[i] * g;
-            delay_send_l[i] += ch_dly_l[i] * g;
-            delay_send_r[i] += ch_dly_r[i] * g;
+            const float s = g * (send_from + send_step * (float)i);
+            reverb_send_l[i] += ch_rev_l[i] * s;
+            reverb_send_r[i] += ch_rev_r[i] * s;
+            delay_send_l[i] += ch_dly_l[i] * s;
+            delay_send_r[i] += ch_dly_r[i] * s;
         }
     };
 
@@ -2070,13 +2139,14 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // records only the engines in the mask -- no live input, no others.
     // Ensemble/Organ and SMPVO/SMPDR were summed into one buffer each
     // above, so the other half is taken back out; DXD-A and DXD-B share
-    // one bus, so either bit prints both.
-    const int      print_layer = ui.GetSeqPrintLayer();
+    // one bus, so either bit prints both. A wet print adds what the delay
+    // and reverb gave back last block, which waits in print_in since then.
     const uint32_t print_mask  = ui.GetSeqPrintMask();
     static float   print_in_l[256];
     static float   print_in_r[256];
     const float* const       print_ptr_arr[2] = {print_in_l, print_in_r};
     AudioHandle::InputBuffer print_in         = print_ptr_arr;
+    static bool              print_in_wet     = false;
     if(print_layer >= 0)
     {
         auto bit = [print_mask](int e) { return (print_mask & (1u << e)) != 0; };
@@ -2086,7 +2156,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         const bool smv = bit(MidiSequencer::kSmpvo), smd = bit(MidiSequencer::kSmpdr) && smp_drum_on;
         for(size_t i = 0; i < size; i++)
         {
-            float l = 0.f, r = 0.f;
+            float l = print_in_wet ? print_in_l[i] : 0.f, r = print_in_wet ? print_in_r[i] : 0.f;
             if(bit(MidiSequencer::kGrains))
             {
                 l += gran_l[i];
@@ -2204,8 +2274,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     master_gain.Begin(ui.GetMasterVolume());
     const bool  byp          = ui.IsBypassed();
     const float bypass_gain  = ui.GetBypassGain();
-    const float bypass_reverb_send01 = ui.GetBypassReverbSend01();
-    const float bypass_delay_send01  = ui.GetBypassDelaySend01();
+    const float bypass_reverb_send01 = ui.GetBypassReverbSend01() * print_others;
+    const float bypass_delay_send01  = ui.GetBypassDelaySend01() * print_others;
     // Screen::Mixer's own Bypass channel -- multiplies on top of
     // bypass_gain above (see Ui::GetBypassMixVolume01()'s own comment for
     // why these are two separate controls), plus a genuine Pan, applied
@@ -2302,6 +2372,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     reverb_wet.Begin(reverb_off ? 0.f : 1.f);
     const bool reverb_bypassed = reverb_off && reverb_wet.now == 0.f;
     const bool delay_bypassed  = !fx_delay.Running(); // Off, and faded out
+    print_in_wet               = print_wet;
     // Bypass's duck, on its dry signal and its sends alike.
     const bool byp_ducked = DuckGain(Duck::kByp, size);
     // Live FX's tempo for this block: g_seq_tick is where the block ends.
@@ -2343,6 +2414,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         // Shared delay first, so its echoes can also feed the reverb
         // below (Global:Dly-Rev). Skipped entirely at Time 0 -- see
         // delay_bypassed's own comment above.
+        float wet_l = 0.f, wet_r = 0.f; // both, for a wet print
         if(!delay_bypassed)
         {
             float delay_wet_l, delay_wet_r;
@@ -2351,6 +2423,8 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             prof[Prof::kDelay] += Prof::Now() - t0;
             out[0][i] += delay_wet_l;
             out[1][i] += delay_wet_r;
+            wet_l = delay_wet_l;
+            wet_r = delay_wet_r;
             reverb_send_l[i] += delay_wet_l * delay_to_reverb01;
             reverb_send_r[i] += delay_wet_r * delay_to_reverb01;
         }
@@ -2370,6 +2444,13 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             const float wet = reverb_wet.Next();
             out[0][i] += rev_wet_l * wet;
             out[1][i] += rev_wet_r * wet;
+            wet_l += rev_wet_l * wet;
+            wet_r += rev_wet_r * wet;
+        }
+        if(print_wet) // the layers are done with print_in: it's next block's
+        {
+            print_in_l[i] = wet_l;
+            print_in_r[i] = wet_r;
         }
 
         if(byp)
@@ -2518,7 +2599,15 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
         out_hw[1][i] = mute_out ? 0.f : g_fast_out[1][i];
     }
     UsbDevice::AudioWrite(out_hw[0], out_hw[1], size); // the same mix to a computer
-    Prof::EndBlock(prof, Prof::Now() - prof_start, size, sample_rate);
+    const uint32_t cycles = Prof::Now() - prof_start;
+    Prof::EndBlock(prof, cycles, size, sample_rate);
+    static uint32_t shed = 0; // NoteQueue lets notes go too, between blocks
+    g_voice_guard.Block(prof, cycles, (float)SystemCoreClock * (float)size / sample_rate);
+    if(g_voice_guard.Count() != shed)
+    {
+        shed            = g_voice_guard.Count();
+        g_cpu_shed_hold = kCpuPeakResetSeconds;
+    }
     FinishCpuMeterBlock(size, sample_rate);
 }
 
@@ -2692,6 +2781,8 @@ int main(void)
     dexed_bus.Init(hw.AudioSampleRate());
     dexed.SetBus(&dexed_bus);
     dexed_b.SetBus(&dexed_bus);
+    g_voice_guard.Init(&granular, &dexed, &dexed_b, &ensemble, &organ, &supersaw, &sample_synth, &sample_drum);
+    g_note_queue.Init(&g_voice_guard, StartNote, StopNote);
     dexed.Init(hw.AudioSampleRate());
     dexed_b.Init(hw.AudioSampleRate());
     memset(g_dexed_sent, -1, sizeof(g_dexed_sent));
@@ -2959,6 +3050,9 @@ int main(void)
         Editor::Update(System::GetNow());
 #ifdef CPU_AUDIT
         CpuAuditPoll();
+#endif
+#ifdef CRASH_CATCH
+        CrashAlive();
 #endif
 
         hw.DelayMs(1);

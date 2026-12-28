@@ -93,6 +93,7 @@ Ui::NavRef Ui::CaptureNav() const
     n.smp_env_sr      = sample_synth_adsr_target_sr_;
     n.smp_mix_gain    = sample_synth_mix_target_gain_;
     n.smp_fx_delay    = sample_synth_fx_target_delay_;
+    n.smp_midi_vel    = sample_midi_vel_;
     n.gr_page         = granular_param_page_;
     n.gr_env_sr       = granular_adsr_target_sr_;
     n.gr_mix_gain     = granular_mix_target_gain_;
@@ -151,6 +152,7 @@ void Ui::SetNav(const NavRef& n)
     sample_synth_adsr_target_sr_   = n.smp_env_sr;
     sample_synth_mix_target_gain_  = n.smp_mix_gain;
     sample_synth_fx_target_delay_  = n.smp_fx_delay;
+    sample_midi_vel_               = n.smp_midi_vel;
     granular_param_page_           = n.gr_page;
     granular_adsr_target_sr_       = n.gr_env_sr;
     granular_mix_target_gain_      = n.gr_mix_gain;

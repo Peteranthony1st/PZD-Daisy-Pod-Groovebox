@@ -282,11 +282,16 @@ class Ui
     // control interrupt: it bumps PreviewSeq() when there's a new one.
     uint32_t PreviewSeq() const { return preview_seq_; }
     void     Preview(int engine, int note, int velocity); // main loop (the editor too)
-    void     GetPreview(int* engine, int* note, int* velocity) const
+    void     PreviewNotes(int engine, const int* notes, int n, int velocity); // a chord
+    // Returns how many notes (up to Arpeggiator::kMaxChordNotes).
+    int      GetPreview(int* engine, uint8_t* notes, int* velocity) const
     {
         *engine   = preview_engine_;
-        *note     = preview_note_;
         *velocity = preview_vel_;
+        const int n = preview_count_;
+        for(int i = 0; i < n; i++)
+            notes[i] = preview_notes_[i];
+        return n;
     }
     // Sends a raw command to the OLED panel (see pod_oled.h) -- the screen
     // saver's dimming and switching off.
@@ -296,6 +301,7 @@ class Ui
     // (see StartSeqPrint()); -1 / 0 when nothing is printing.
     int      GetSeqPrintLayer() const { return seq_print_layer_; }
     uint32_t GetSeqPrintMask() const { return seq_print_mask_; }
+    bool     GetSeqPrintWet() const { return seq_print_wet_; } // with the delay and reverb
     // The sequencer track the keyboard plays (and records into) right now:
     // a track selected on Home or open in its settings, else -1 (normal
     // per-engine MIDI channels).
@@ -1223,7 +1229,8 @@ class Ui
         SampleSynthSetup, // K1 = Tune, K2 = Slices (pending) -- see that page's own comment
         SampleSynthFxReverb,
         SampleSynthFxDelay,
-        SampleSynthMidi, // K1 only -- which MIDI channel this engine listens on
+        SampleSynthMidi, // K1 the MIDI channel, K2 Voices
+        SampleSynthMidiVel, // K1 Velocity instead
         SampleSynthCapture, // no continuous knobs outside Import mode -- see that page's own comment
         SampleSynthTrim,    // start/end, same shape as GranularTrim
         SampleSynthTune,    // root note only
@@ -2059,11 +2066,15 @@ class Ui
     void DrawArpPattern(const Arpeggiator::Settings& s);
     void DrawStarToggle(bool left, const char* pair, bool second);
     volatile uint32_t preview_seq_    = 0;
-    volatile int      preview_engine_ = 0, preview_note_ = 60, preview_vel_ = 100;
+    volatile int      preview_engine_ = 0, preview_count_ = 0, preview_vel_ = 100;
+    volatile uint8_t  preview_notes_[Arpeggiator::kMaxChordNotes] = {};
     void HandleArpVariationButton(daisy::Switch& b, bool released, int dir, bool& repeating);
     float arp_var_next_ms_ = 0.f; // Var -/+ held: when the next repeat is due
     int   arp_var_repeats_ = 0;
     void DrawArpPhrase(const Arpeggiator::Settings& s);
+    void DrawArpChord(const Arpeggiator::Settings& s);     // Chord mode's page 1
+    void DrawArpChordPlay(const Arpeggiator::Settings& s); // ... and 2
+    static const char* ArpModeLabel(int mode);             // "Mode:Gen" ...
     // --- Reverb and delay pictures ----------------------------------------
     // The reverb as a decay graph (the dry hit, the pre-delay gap, early
     // reflections, the tail -- its length Size, height PreFilter, texture
@@ -2178,6 +2189,8 @@ class Ui
     // printed pause, so they aren't heard twice.
     int               seq_print_dest_     = 0;  // the Print page's chosen layer
     bool              seq_print_all_      = false; // K2: every track with notes, not just this one's engine
+    volatile bool     seq_print_wet_      = false; // K2 too: with the shared delay and reverb
+    bool              seq_print_was_empty_ = false; // the layer had no audio before this print
     volatile int      seq_print_layer_    = -1; // printing into this layer (-1 = not)
     volatile uint32_t seq_print_mask_     = 0;  // engines being printed (1 << engine)
     uint32_t          seq_print_tracks_   = 0;  // the tracks being printed (1 << track)
@@ -2236,6 +2249,20 @@ class Ui
     void  SeqGridKnobs(int t, float k1, float k2);
     void  DrawSeqGridPage(int t);
     float SeqEditK1Target(const SeqGridView& v) const;
+    // A track whose playing pattern is in Chord mode: its notes are the
+    // keys pressed -- C4 and up a chord each, C3..B3 the type keys.
+    bool     SeqChordTrack(int t) const;
+    // The type keys down at tick `at` (bit k: key k) and the last pressed.
+    uint16_t SeqTypeKeysAt(int t, uint32_t at, uint32_t len_ticks, uint32_t step, int* latest) const;
+    // The tick of the note of this pitch in the cursor's cell (the cell's
+    // own if there's none).
+    uint32_t SeqCellTick(int t, const SeqGridView& v, int col, int note) const;
+    // The chord at `at` becomes the one those keys make: its type keys are
+    // written under it, a step long.
+    void     SeqSetTypeKeys(int t, const SeqGridView& v, uint32_t at, uint32_t root_len, uint16_t keys);
+    void     SeqDeleteTypeKeys(int t, const SeqGridView& v, uint32_t at);
+    void     PreviewGridNote(int t, const SeqGridView& v, int note, int velocity);
+    int      grid_edit_pick_ = 0; // B2 held on a chord: K2's place in the list
     void DrawHomeSeqPage();
     void        SeqRecord(int t); // B1 hold
     void        SeqClearAll();    // every track Empty (New, and before a Load)
@@ -2382,6 +2409,7 @@ class Ui
     // Ensemble MIDI page: B2 points K1 at the Velocity amount (not on the
     // Organ, which plays without velocity).
     bool ensemble_midi_vel_ = false;
+    bool sample_midi_vel_   = false; // the samplers' MIDI page: K1 is Velocity, not the channel
     int  ensemble_lfo_dest_ = 0; // LFO Depth page: which depth K2 sets
     // Same Level+Pan / Gain split on Dexed's and the Sampler's Mix pages.
     bool dexed_mix_target_gain_        = false;
@@ -2817,6 +2845,15 @@ class Ui
     // Re-seed the knob pickups for the current context, for when what the
     // knobs mean changes without the context itself changing.
     void ResyncKnobs();
+    // Around a change from the computer editor: a knob of the open page
+    // whose setting it moved lets go, and must catch the new value.
+    struct KnobTargets
+    {
+        KnobContext ctx;
+        float       k1, k2;
+    };
+    KnobTargets KnobTargetsNow();
+    void        KnobsLetGo(const KnobTargets& before, bool changed);
     // Dexed Mix page bars: an engine's Level + Pan, and its Pan as text.
     void DrawDexedMixColumn(int cx, const char* name, bool selected, float level01, float pan01);
     static void FormatPan(float pan01, char* out, size_t out_size);
@@ -3640,7 +3677,8 @@ class Ui
         bool                 ens_env_sr = false, ens_fx_delay = false, ens_midi_vel = false;
         SampleSynthParamPage smp_page = SampleSynthParamPage::Filter;
         SampleSynthMode      smp_mode = SampleSynthMode::Voice;
-        bool                 smp_env_sr = false, smp_mix_gain = false, smp_fx_delay = false;
+        bool                 smp_env_sr = false, smp_mix_gain = false, smp_fx_delay = false,
+                             smp_midi_vel = false;
         GranularParamPage    gr_page = GranularParamPage::Grain;
         bool                 gr_env_sr = false, gr_mix_gain = false, gr_fx_delay = false;
         int                  arp_page = 0, arp_engine = 1, arp_track = -1, arp_setup_sel = 0;

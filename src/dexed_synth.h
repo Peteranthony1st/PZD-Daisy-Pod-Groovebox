@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "voice_shed.h"
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
@@ -449,6 +450,12 @@ class DexedSynth
     // set from the MIDI page to trade polyphony for CPU when other
     // engines are busy. Lowering it releases any held notes above the
     // new limit, so they fade out on their own release.
+    // For VoiceGuard (voice_guard.h), from the audio callback: notes sounding,
+    // the lowest key held, and letting go of one note over a few ms.
+    int  SoundingVoices();
+    int  LowestHeldNote();
+    bool ShedVoice(int keep_note, bool fast);
+
     void SetMaxVoices(int n);
     int  GetMaxVoices() const { return max_voices_; }
 
@@ -570,6 +577,7 @@ class DexedSynth
     // the copy never really adds a voice's worth of CPU.
     static constexpr int   kStealFadeSamples = 240;
     static constexpr float kStealFadeInv     = 1.f / (float)kStealFadeSamples;
+    VoiceShed::Info ShedInfo(int i);
     Voice       voices_[kVoiceSlots];
     // Power-on default: 12 held notes keeps Dexed around 20% CPU; the
     // player can take it up to kMaxVoices. See SetMaxVoices().

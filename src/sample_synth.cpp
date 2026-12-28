@@ -91,9 +91,23 @@ void SampleSynth::ResetAllVoices()
     }
 }
 
+void SampleSynth::SetMaxVoices(int n)
+{
+    max_voices_ = n < 1 ? 1 : (n > kMaxVoices ? kMaxVoices : n);
+    for(int i = max_voices_; i < kMaxVoices; i++)
+    {
+        Voice& v = voices_[i];
+        if(v.held_note < 0)
+            continue;
+        if(v.slot < 0 || slots_[v.slot].chromatic)
+            v.adsr.ForceRelease();
+        v.held_note = -1;
+    }
+}
+
 int SampleSynth::FindVoiceForNote(uint8_t note)
 {
-    for(int i = 0; i < kMaxVoices; i++)
+    for(int i = 0; i < max_voices_; i++)
         if(voices_[i].held_note == (int)note)
             return i;
 
@@ -105,14 +119,14 @@ int SampleSynth::FindVoiceForNote(uint8_t note)
     // non-held voice got stolen, cutting off whatever pad was still
     // ringing in it (confirmed on hardware: two quick hits on a Poly
     // kit, the second cut the first short).
-    for(int i = 0; i < kMaxVoices; i++)
+    for(int i = 0; i < max_voices_; i++)
         if(voices_[i].slot < 0)
             return i;
 
     // Every voice is sounding: steal the oldest released one (a chromatic
     // release tail, or a one-shot whose key is up), else the oldest overall.
     int best_free = -1;
-    for(int i = 0; i < kMaxVoices; i++)
+    for(int i = 0; i < max_voices_; i++)
     {
         if(voices_[i].held_note != -1)
             continue;
@@ -123,7 +137,7 @@ int SampleSynth::FindVoiceForNote(uint8_t note)
         return best_free;
 
     int oldest = 0;
-    for(int i = 1; i < kMaxVoices; i++)
+    for(int i = 1; i < max_voices_; i++)
         if(voices_[i].triggered_at < voices_[oldest].triggered_at)
             oldest = i;
     return oldest;
@@ -183,6 +197,11 @@ void SampleSynth::NoteOn(uint8_t note, uint8_t velocity)
                      ? powf(2.f, ((float)note - (float)s.root_note
                                    + (float)s.pitch_offset_semis) / 12.f)
                      : powf(2.f, (float)s.pitch_offset_semis / 12.f);
+    if(v.shed)
+    {
+        v.shed = false;
+        v.adsr.SetReleaseTime(GetReleaseSeconds());
+    }
     v.adsr.Retrigger();
     if(!s.chromatic && mono_choke_)
     {
@@ -198,7 +217,7 @@ void SampleSynth::NoteOn(uint8_t note, uint8_t velocity)
             if(i == vi)
                 continue;
             Voice& other = voices_[i];
-            if(other.slot < 0 || slots_[other.slot].chromatic)
+            if(other.slot < 0 || other.shed || slots_[other.slot].chromatic)
                 continue;
             int32_t other_len  = slots_[other.slot].len;
             float   fade_start = (float)other_len - OneShotFadeWindow(other_len);
@@ -228,6 +247,46 @@ void SampleSynth::NoteOn(uint8_t note, uint8_t velocity)
         }
     }
     __enable_irq();
+}
+
+// --- Letting go of notes when the CPU runs out (voice_guard.h) ----------
+
+VoiceShed::Info SampleSynth::ShedInfo(int i) const
+{
+    const Voice& v        = voices_[i];
+    bool         sounding = v.slot >= 0 && !v.shed;
+    if(sounding && !slots_[v.slot].chromatic)
+    {
+        // A pad plays on whatever its key does, so it only goes by age; one
+        // already in its end fade is left to finish.
+        const int32_t len = slots_[v.slot].len;
+        sounding          = v.read_pos < (double)((float)len - OneShotFadeWindow(len));
+        return {sounding, false, -1, v.triggered_at};
+    }
+    return {sounding, v.held_note >= 0, v.held_note, v.triggered_at};
+}
+
+int SampleSynth::SoundingVoices() const
+{
+    return VoiceShed::Count(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+int SampleSynth::LowestHeldNote() const
+{
+    return VoiceShed::LowestHeld(kMaxVoices, [this](int i) { return ShedInfo(i); });
+}
+
+bool SampleSynth::ShedVoice(int keep_note, bool fast)
+{
+    const int i = VoiceShed::Pick(kMaxVoices, keep_note, [this](int k) { return ShedInfo(k); });
+    if(i < 0)
+        return false;
+    Voice& v    = voices_[i];
+    v.shed      = true; // until its next note, which puts Release back
+    v.held_note = -1;
+    v.adsr.SetReleaseTime(fast ? VoiceShed::kFastFadeTau : VoiceShed::kFadeTau);
+    v.adsr.ForceRelease();
+    return true;
 }
 
 void SampleSynth::NoteOff(uint8_t note)
@@ -404,7 +463,8 @@ void SampleSynth::SetRelease01(float v01)
     release01_ = v01 < 0.f ? 0.f : (v01 > 1.f ? 1.f : v01);
     float seconds = kMinAdsrSeconds * powf(kMaxAdsrSeconds / kMinAdsrSeconds, release01_);
     for(int i = 0; i < kMaxVoices; i++)
-        voices_[i].adsr.SetReleaseTime(seconds);
+        if(!voices_[i].shed) // keeps its short fade
+            voices_[i].adsr.SetReleaseTime(seconds);
 }
 
 void SampleSynth::SetOutputLevel01(float v01)
@@ -563,7 +623,8 @@ void SampleSynth::Process(size_t size, float* out_l, float* out_r, float* reverb
         // below once read_pos reaches the sample's own natural end. (Notes
         // only change between blocks -- NoteOn()/NoteOff() run from the
         // control interrupt, which can't break into this one.)
-        const bool one_shot = !vs.chromatic;
+        // (One let go by ShedVoice() releases as a pitched note does.)
+        const bool one_shot = !vs.chromatic && !v.shed;
         const bool gate     = one_shot ? true : v.held_note >= 0;
         // One-shots now play all the way to the buffer's own last sample
         // instead of being cut off by note-off's release (see above) --

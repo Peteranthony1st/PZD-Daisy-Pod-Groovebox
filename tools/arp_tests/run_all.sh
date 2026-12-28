@@ -16,7 +16,7 @@ cp "$SRC/tempo_clock.cpp" "$SRC/tempo_clock.h" "$OUT/tc/"
 printf '#pragma once\n#define DSY_ITCM_TEXT\n#define DSY_DTCM_BSS\n' > "$OUT/tc/itcm.h"
 B=(-std=c++17 -O1 -include host_stubs.h -I"$OUT/tc" -I"$SRC" -I. harness.cpp "$SRC/arpeggiator.cpp" "$SRC/sequencer.cpp" "$OUT/tc/tempo_clock.cpp")
 fail=0
-for t in t_restart t_switch t_suspects t_timing t_loops2 t_phrase t_inversions t_changes t_race; do
+for t in t_restart t_switch t_suspects t_timing t_loops2 t_phrase t_inversions t_changes t_race t_chord; do
   c++ "${B[@]}" $t.cpp -o "$OUT/$t" || { echo "BUILD FAILED: $t"; fail=1; continue; }
   echo "== $t"; "$OUT/$t" > "$OUT/$t.out"; rc=$?; grep -vE "^   [A-G]" "$OUT/$t.out"
   [ $rc -ne 0 ] && { echo "FAILED: $t"; fail=1; }

@@ -17,7 +17,7 @@ static void SeqNote(int track, int engine, uint8_t note, uint8_t velocity){
     const int arp=Arpeggiator::TrackArp(track);
     S->arp.SetPlayingPattern(track, S->seq.GetPattern(track));
     if(velocity>0){ S->g_seq_arp_note[track][note]=S->arp.IsOn(arp);
-        if(S->g_seq_arp_note[track][note]) S->arp.KeyDown(arp,note,velocity,true); else { S->src=200+track; EngineNoteOn(engine,note,velocity); S->src=-1; } }
+        if(S->g_seq_arp_note[track][note]) S->arp.KeyDown(arp,note,velocity,true,S->seq.GetTranspose(track)); else { S->src=200+track; EngineNoteOn(engine,note,velocity); S->src=-1; } }
     else if(S->g_seq_arp_note[track][note]){ S->g_seq_arp_note[track][note]=false; S->arp.KeyUp(arp,note,true); }
     else { S->src=200+track; EngineNoteOff(engine,note); S->src=-1; } }
 // main.cpp's ArpTick(), split in two here only so the log can stamp every

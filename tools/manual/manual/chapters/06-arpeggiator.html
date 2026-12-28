@@ -9,7 +9,7 @@
   <figure><pre class="shot" id="g-arp">wait 2000
 @global Arp</pre></figure>
   <div>
-  <p>Every engine's arp on one page. K1 picks an engine and B1 switches its arp on or off. B2 switches it between Generator and Phrase. Click the encoder to edit the picked arp.</p>
+  <p>Every engine's arp on one page. K1 picks an engine and B1 switches its arp on or off. B2 steps it through its three modes: Generator, Phrase and Chord. Click the encoder to edit the picked arp.</p>
   <p>A MIDI track's arps are on the track's own Arp page (Chapter 4). Either way, the arp opens on the same pages, below; a click goes back to where you opened it.</p>
   </div>
 </div>
@@ -27,7 +27,7 @@
 @global Arp
 click</pre></figure>
   <div><h3>Setup</h3>
-  <p>K1 picks <strong>Rate</strong>, <strong>Tempo</strong> or <strong>Range</strong>, and K2 sets it. Rate is 1/4 to 1/32, with triplets. Tempo is the same as <code>Global:Tempo</code>. Range spreads the chord over 1 to 3 octaves. B1 switches between Generator and Phrase. B2 switches <strong>Latch</strong>: the arp keeps playing after you let go, and only pressing keys changes the chord.</p></div>
+  <p>K1 picks <strong>Rate</strong>, <strong>Tempo</strong> or <strong>Range</strong>, and K2 sets it. Rate is 1/4 to 1/32, with triplets. Tempo is the same as <code>Global:Tempo</code>. Range spreads the chord over 1 to 3 octaves. B1 steps through the modes: Generator, Phrase and Chord. B2 switches <strong>Latch</strong>: the arp keeps playing after you let go, and only pressing keys changes the chord.</p></div>
 </div>
 
 <div class="side">
@@ -67,8 +67,47 @@ turn 3</pre></figure>
   <p>K1 sets the key and K2 the scale: Major, Minor, Dorian, Mixolydian, Harmonic Minor, Pentatonic Major and Minor, or Blues. B1 switches Lock and Follow. B2 picks the next <strong>Chord</strong>: Triad, 7th, Sus2, Sus4, Power (root and fifth) or the whole Scale, for runs.</p></div>
 </div>
 
+<h2>Chord mode</h2>
+<p>In Chord mode one key plays a whole chord, the moment you press it. The keyboard splits in three:</p>
+<ul>
+  <li><strong>C4 and up</strong> plays the chord on that key, one chord at a time, for as long as you hold it.</li>
+  <li><strong>C3 to B3</strong> chooses what kind of chord. The black keys pick its type: C# is <strong>Dim</strong>, D# <strong>Min</strong>, F# <strong>Maj</strong> and G# <strong>Sus</strong>. The white keys add notes: C a <strong>6</strong>, D a <strong>7</strong>, E a major 7 (<strong>M7</strong>) and F a <strong>9</strong>, any of them together. Hold D# and D and every key plays a minor 7th.</li>
+  <li><strong>Below C3</strong> plays single notes, for a bass line under the chords.</li>
+</ul>
+<p>With no type held the chord is <strong>Auto</strong>: the one that fits the arp's key and scale, so in C major, C plays C major and D plays D minor. A 7 added to Auto is the scale's own: C major 7, D minor 7, G7. Pressing a type key under a chord you're holding changes it, moving only the notes that differ. The sustain pedal holds chords.</p>
+
+<div class="side">
+  <figure><pre class="shot" id="a-chord">wait 2000
+@global Arp
+tap b2
+tap b2
+tap b1
+click
+turn 1
+keys 1 51 50 62</pre></figure>
+  <div><h3>Chord</h3>
+  <p>The left keyboard shows the C3 to B3 keys you're holding, and the right one the chord: its key lit, its other notes dotted. Its name and notes are underneath. K1 is the <strong>Voicing</strong>: each step up moves the lowest note up an octave, and each step down moves the highest one down. K2 is the <strong>Bass</strong>: <em>Root</em> adds the root an octave below, <em>Low</em> two octaves below. B1 (<strong>Type</strong>) and B2 (<strong>Extra</strong>) set what a key plays with nothing held from C3 to B3.</p></div>
+</div>
+
+<div class="side">
+  <figure><pre class="shot" id="a-play">wait 2000
+@global Arp
+tap b2
+tap b2
+click
+turn 2
+knob 1 0.0
+knob 1 0.25
+knob 2 0.0
+knob 2 0.1</pre></figure>
+  <div><h3>Play</h3>
+  <p>K1 is the <strong>Strum</strong>, up to 120 ms from one note to the next, and B1 its direction: Up, Down, or Up/Dn, which takes turns. K2 is <strong>Loose</strong>, which plays the notes a little late and a little softer, as a hand does; on a MIDI track it falls the same way every loop.</p></div>
+</div>
+
+<p>The Key page sets the key and scale Auto uses. On a MIDI track the keys you press are what's recorded, so the voicing, the strum and even the key can change afterwards. Chapter 4 shows how to draw chords on the grid.</p>
+
 <h2>Playing in time</h2>
-<p>The arp starts on the next step after you play, and a new chord takes over at the next step, so the note playing is never cut off and a chord's notes don't have to land together. Arps follow the loop while the looper runs, and the tempo when it doesn't. They stop and start with the looper, on the beat.</p>
+<p>In Generator and Phrase, the arp starts on the next step after you play, and a new chord takes over at the next step, so the note playing is never cut off and a chord's notes don't have to land together. Arps follow the loop while the looper runs, and the tempo when it doesn't. They stop and start with the looper, on the beat.</p>
 
 <h2>Arps on MIDI tracks</h2>
 <p>While a MIDI track is selected, the keyboard plays through the track's arp, and the track records the keys you press. On playback they go through the arp again, so its Shape, Scale or Variation can still change after recording. Each pattern has its own arp: copying a pattern copies its arp. The arp starts its pattern over at the top of the track, so every loop plays the same.</p>

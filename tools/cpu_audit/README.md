@@ -57,3 +57,12 @@ demos playing (18.4% to 12.8% idle), and the knobs' ADC interrupt from
 With songs playing, most of the rest is the engines' own work (Grains'
 grain rendering, the Ensemble, the samplers, the reverb): changes to their
 code rather than where it lives.
+
+## Finding a crash
+
+`make CRASH_CATCH=1 BUILD_DIR=...` builds a firmware that notes a fault, or a
+main loop that stops for 15 s, and restarts (src/crash_catch.cpp). Then
+`crash.py <main.elf>` names the place; `crash.py <main.elf> clear` forgets it.
+Never in a release.
+
+Give every build its own new folder: never copy one (flash.sh refuses it).

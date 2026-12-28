@@ -12,7 +12,7 @@
 struct NoteLog { double sample; int engine; int note; int vel; int src; uint64_t tick; }; // src: arp instance, 100 live direct, 200+track seq direct
 struct Sim
 {
-    static constexpr int kSusEngines = 7;
+    static constexpr int kSusEngines = 8;
     TempoClock tempo;
     MidiSequencer seq;
     Arpeggiator arp;
@@ -29,7 +29,7 @@ struct Sim
     uint64_t timer_count=0; // GetTick()
     std::vector<NoteLog> log;
     int src=-1;              // who's sending the note being logged
-    int src_sounding[300][7][128]={}; // per source
+    int src_sounding[300][8][128]={}; // per source
     int arp_on[Arpeggiator::kInstances]={}; int arp_overlap=0;
     int sounding[kSusEngines][128]={};
     bool g_arp_key[Arpeggiator::kInstances][128]={};

@@ -26,6 +26,6 @@ int main(int argc,char**argv){
     // first arp note after restart
     for(auto& l: S->log) if(l.vel>0 && l.sample>=on_at){ printf("  first note after restart: +%.1f ms (note %d)\n",(l.sample-on_at)/48.0,l.note); break; }
     SetLooper(false); Run(0.5);
-    int stuck=0; for(int e=0;e<7;e++) for(int n=0;n<128;n++) stuck+=S->sounding[e][n]; printf("  notes left sounding after stop: %d\n",stuck);
+    int stuck=0; for(int e=0;e<8;e++) for(int n=0;n<128;n++) stuck+=S->sounding[e][n]; printf("  notes left sounding after stop: %d\n",stuck);
     }
 }

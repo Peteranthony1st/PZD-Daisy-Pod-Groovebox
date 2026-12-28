@@ -41,7 +41,8 @@ the looper. MIDI tracks record from a keyboard or a step grid, each with
 audio tracks together on the downbeat, and a **64-step song** arranges
 the scenes and exports as a WAV of any length. An **arpeggiator** on
 every engine and every MIDI track pattern turns one key or a held chord
-into a pattern, in key and in time. A **sidechain** pumps any mix of
+into a pattern, in key and in time, and its **Chord mode** plays whole
+chords from one key. A **sidechain** pumps any mix of
 channels from a kick: a MIDI track's chosen drum pads, or a recorded
 loop's low end. **Live FX** plays 16 Pocket Operator-style effects on
 the whole mix: beat repeats, stutters, reverse, tape stop, scratch,
@@ -120,15 +121,15 @@ shows every setting and the MIDI tracks' grids on a big screen, live.
 
 - **Sample Drum (SMPDR)** — a multi-pad one-shot drum sampler for Kits
   and Breaks, up to 24 slices each, with live re-slicing and direct
-  import of real OP-1 drum packs. *Polyphony: 10 voices (optional choke
-  so each new pad cuts the last).*
+  import of real OP-1 drum packs. *Polyphony: 10 voices (1–16, MIDI page
+  K2; optional choke so each new pad cuts the last).*
 
   <img alt="Global:SMPDR page" src="images/global-smpdr.png" />
 
 - **Sample Sound (SMPVO)** — a melodic, chromatic sampler for one
   captured or imported sound at a time, with its own Capture/Trim/Tune
   workflow and direct import of real OP-1 instrument packs. *Polyphony:
-  10 voices, or monophonic via its Mono/Poly switch.*
+  10 voices (1–16, MIDI page K2), or monophonic via its Mono/Poly switch.*
 
   <img alt="Global:SMPVO page" src="images/global-smpvo.png" />
 
@@ -180,7 +181,8 @@ selected the keyboard plays its engine. Each track has:
   length (A A A B: three bars of A, then a fill). It starts with the
   loop.
 - **Print** — bounce this track, or every MIDI track, into an audio
-  track; the MIDI tracks pause afterwards.
+  track, dry or wet (with its delay and reverb); the MIDI tracks pause
+  afterwards.
 
 **Scenes** (16) remember what plays together: each MIDI track's pattern
 or chain (or off) and each audio track on or off, at its own volume.
@@ -205,7 +207,8 @@ Performance with the audio and the synth sounds.
 
 <img alt="Global:Arp page" src="images/global-arp.png" /><img alt="Arp Pattern page" src="images/arp-pattern.png" />
 <img alt="Arp Phrase page" src="images/arp-phrase.png" /><img alt="Arp Key page" src="images/arp-key.png" />
-<img alt="M1:Arp page" src="images/midi-arp.png" />
+<img alt="M1:Arp page" src="images/midi-arp.png" /><img alt="Arp Chord page" src="images/arp-chord.png" />
+<img alt="Chords on a MIDI track's grid" src="images/midi-grid-chord.png" />
 
 Every engine has its own arpeggiator for playing live, and every MIDI
 track has one too, with its own settings for each of its patterns. Any
@@ -230,7 +233,7 @@ instead. Two ways to choose what one key means:
 octaves. The scales are Major, Minor, Dorian, Mixolydian, Harmonic
 Minor, Pentatonic Major and Minor, and Blues.
 
-**Two modes:**
+**Three modes:**
 
 - **Generator** walks those notes: **Steps** (1–16, the pattern's
   length), **Jump** (1–7 notes at a time), **Shape** (Up, Down, Up/Dn,
@@ -246,6 +249,13 @@ Minor, Pentatonic Major and Minor, and Blues.
   own velocity (accent to ghost), length (short, held, tied), octave,
   chance (plays half the time) and ratchet (2–3 quick hits). The Phrase
   page draws it as a piano roll; K2 moves it up or down two octaves.
+- **Chord** plays a whole chord from one key, as you press it. C4 and up
+  plays the chord; C3–B3 picks its type (Dim, Min, Maj, Sus on the black
+  keys) and what's added (6, 7, M7, 9 on the white); below C3 are single
+  notes. With no type held it fits the key and scale. **Voicing** turns
+  the chord over, **Bass** adds its root below, and **Strum** and
+  **Loose** spread its notes. On a track's grid each note from C4 is a
+  chord, and holding B2 picks which.
 
 **Feel** — Gate (note length), Swing (50% straight, 66% triplet, up to
 75%) and **Variation**: 0 is straight; 1–99 each add a fixed set of
@@ -1075,7 +1085,7 @@ capture in progress.
 | Global: Display | Screen saver time (Off, 1–30 min) | — | Sleep now | Save the time as power-up default |
 | Global: MIDI | Pick an engine (Grains, DXD-A, DXD-B, Ensemble, Organ, Supersaw, SMPVO, SMPDR) | That engine's MIDI channel (Omni, 1-16) | Sus-Pedal: Norm/Rev toggle (saved immediately) | Tap = MIDI Learn on, Hold 800ms = Save every channel as power-on default |
 | Global: MIDI (Learn) | — | Pick a mapping | Clear it | Tap = Learn off |
-| Global: Arp | Pick an engine | — | Its arp on/off | Generator/Phrase (push encoder to edit its arp) |
+| Global: Arp | Pick an engine | — | Its arp on/off | Generator/Phrase/Chord (push encoder to edit its arp) |
 | Global: DXD-A | — | — | Toggle DXD-A on/off (off by default) | — (push encoder to enter Screen::Dexed, editing DXD-A) |
 | Global: DXD-B | — | — | Toggle DXD-B on/off (off by default) | — (push encoder to enter Screen::Dexed, editing DXD-B) |
 | Global: Ensemble | — | — | Toggle Ensemble on/off (off by default) | — (push encoder to enter Screen::Ensemble) |
@@ -1103,8 +1113,8 @@ capture in progress.
 | Chain | Pick a pattern | — | as above | Tap = add it to the chain, Hold 800ms = clear the chain |
 | Arp | Pick a pattern | — | That pattern's arp on/off | Hold 800ms = copy its arp to every pattern (push encoder to edit it) |
 | Quant | Quantise (Off, 1/32T … 1/4) | Swing (0–100%) | as above | Tap = Undo last pass, Hold 800ms = Clear |
-| Print | Audio track to print into, or Notes (the arp into the next empty pattern) | This track / All tracks | as above | Hold 800ms = Print (tap = stop) |
-| Grid (one per bar) | Step (fully left = whole row) | Note / pad | Add or delete the note (sounds as it's added) | Hold = Velocity or Length (K1) and Roll (K2) — the arp's notes show over the keys |
+| Print | Audio track to print into, or Notes (the arp into the next empty pattern) | This track / All tracks, dry or wet (with the delay and reverb) | as above | Hold 800ms = Print (tap = stop) |
+| Grid (one per bar) | Step (fully left = whole row) | Note / pad | Add or delete the note (sounds as it's added) | Hold = Velocity or Length (K1) and Roll (K2; on a chord, which chord) — the arp's notes show over the keys |
 
 A click goes back to Home.
 
@@ -1112,11 +1122,13 @@ A click goes back to Home.
 
 | Page | Knob 1 | Knob 2 | Button 1 | Button 2 |
 |---|---|---|---|---|
-| Setup | Pick Rate, Tempo or Range (its travel repeats them, so none is far) | The one picked | Generator/Phrase | Latch on/off |
+| Setup | Pick Rate, Tempo or Range (its travel repeats them, so none is far) | The one picked | Generator/Phrase/Chord | Latch on/off |
 | Pattern (Generator) | Steps (1–16) | Jump (1–7) | Next Shape | Repeat ×1–4 |
 | Phrase (Phrase) | Phrase | Octave (−2 to +2) | — | — |
-| Feel | Gate | Swing (50–75%) | Variation − (hold = faster) | Variation + (hold = faster) |
-| Key | Key | Scale | Lock/Follow | Next Chord (Triad, 7th, Sus2, Sus4, Power, Scale) |
+| Chord (Chord) | Voicing (−6 to +6) | Bass (Off, Root, Low) | Type with none held (Auto, Maj, Min, Sus, Dim) | Extra with none held (Off, 6, 7, M7, 9) |
+| Play (Chord) | Strum (0–120 ms) | Loose (0–100%) | Direction (Up, Down, Up/Dn) | — |
+| Feel (Generator, Phrase) | Gate | Swing (50–75%) | Variation − (hold = faster) | Variation + (hold = faster) |
+| Key | Key | Scale | Lock/Follow (Generator, Phrase) | Next Chord (Triad, 7th, Sus2, Sus4, Power, Scale; Generator, Phrase) |
 
 A click goes back to the page it was opened from.
 

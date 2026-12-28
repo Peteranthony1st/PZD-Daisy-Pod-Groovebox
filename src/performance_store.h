@@ -641,7 +641,8 @@ struct SampleSynthVoiceUserPreset
     bool    mono       = false;
     float   gain01     = 0.f; // Mix page Gain (v2) -- 0 dB for v1 files
     int32_t midi_channel = -2; // v3: sampler MIDI channel (-1 = Omni); -2 = not stored, keep current
-    float   vel_sens01   = SampleSynth::kDefaultVelSens01; // v4: MIDI page Vel Sens
+    float   vel_sens01   = SampleSynth::kDefaultVelSens01; // v4: MIDI page Velocity
+    int32_t max_voices   = SampleSynth::kDefaultVoices;    // v5: MIDI page Voices
 };
 constexpr int kMaxSampleSynthVoiceUserPresets = 99; // same user headroom as Granular/Ensemble presets
 
@@ -671,7 +672,8 @@ struct SampleSynthDrumUserPreset
     int8_t  break_tune_semis   = 0;
     float   gain01             = 0.f; // Mix page Gain (v3) -- 0 dB for v2 files
     int32_t midi_channel       = -2;  // v4: sampler MIDI channel (-1 = Omni); -2 = not stored, keep current
-    float   vel_sens01         = SampleSynth::kDefaultDrumVelSens01; // v5: MIDI page Vel Sens
+    float   vel_sens01         = SampleSynth::kDefaultDrumVelSens01; // v5: MIDI page Velocity
+    int32_t max_voices         = SampleSynth::kDefaultVoices;        // v6: MIDI page Voices
 };
 constexpr int kMaxSampleSynthDrumUserPresets = 99;
 
@@ -1125,7 +1127,7 @@ bool LoadClockExternal(bool* out_external);
 // Stored as the UI's own records; `entry_size` guards against a file from
 // firmware whose records differ (it then loads as none). Saved on change.
 bool SaveCcMaps(const void* maps, uint32_t count, uint32_t entry_size);
-bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count);
+bool LoadCcMaps(void* maps, uint32_t max, uint32_t entry_size, uint32_t* out_count, uint32_t* out_version);
 
 // Global:MIDI's Hold=Default -- every engine's power-on MIDI channel
 // (-1 = Omni, 0..15), in Global:MIDI's column order, in its own

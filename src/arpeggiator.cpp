@@ -481,6 +481,459 @@ int Arpeggiator::PhraseNote(const Settings& s, int root, int degree)
     return start + sc[i % n] - sc[idx] + 12 * (i / n + oct);
 }
 
+namespace
+{
+// The type octave's keys, C..B, and what each type and extra is played by.
+const char* const kTypeKeyNames[12]
+    = {"6", "Dim", "7", "Min", "M7", "9", "Maj", nullptr, "Sus", nullptr, nullptr, nullptr};
+const char* const kTypeNames[Arpeggiator::kNumTypes] = {"Auto", "Maj", "Min", "Sus", "Dim"};
+const int8_t      kTypeKey[Arpeggiator::kNumTypes]   = {-1, 6, 3, 8, 1};
+const char* const kExtraNames[Arpeggiator::kNumExtras] = {"Off", "6", "7", "M7", "9"};
+const int8_t      kExtraKey[4]                         = {0, 2, 4, 5};
+enum : uint8_t
+{
+    kX6 = 1,
+    kX7 = 2,
+    kXM7 = 4,
+    kX9 = 8
+};
+struct Kind
+{
+    uint8_t     type, extras;
+    const char* name;
+};
+const Kind kPicks[Arpeggiator::kNumPicks] = {
+    {Arpeggiator::kTypeAuto, 0, "Auto"},         {Arpeggiator::kTypeAuto, kX7, "Auto 7"},
+    {Arpeggiator::kTypeMaj, 0, "Maj"},           {Arpeggiator::kTypeMin, 0, "Min"},
+    {Arpeggiator::kTypeSus, 0, "Sus"},           {Arpeggiator::kTypeDim, 0, "Dim"},
+    {Arpeggiator::kTypeMaj, kX7, "7"},           {Arpeggiator::kTypeMin, kX7, "Min 7"},
+    {Arpeggiator::kTypeMaj, kXM7, "Maj 7"},      {Arpeggiator::kTypeMaj, kX6, "6"},
+    {Arpeggiator::kTypeMin, kX6, "Min 6"},       {Arpeggiator::kTypeMaj, kX9, "Add 9"},
+    {Arpeggiator::kTypeMin, kX9, "Min Add 9"},   {Arpeggiator::kTypeMaj, kX7 | kX9, "9"},
+    {Arpeggiator::kTypeMin, kX7 | kX9, "Min 9"}, {Arpeggiator::kTypeMaj, kXM7 | kX9, "Maj 9"},
+    {Arpeggiator::kTypeSus, kX7, "7 Sus"},       {Arpeggiator::kTypeDim, kX7, "Half Dim"},
+    {Arpeggiator::kTypeDim, kX6, "Dim 7"},
+};
+// Names Follow's table has no need of.
+const ChordShape kNinths[] = {
+    {P({0, 4, 7, 10, 2}), "9"},  {P({0, 3, 7, 10, 2}), "m9"},    {P({0, 4, 7, 11, 2}), "maj9"},
+    {P({0, 4, 7, 9, 2}), "6/9"}, {P({0, 5, 7, 10, 2}), "9sus4"}, {P({0, 3, 7, 9, 2}), "m6/9"},
+};
+
+// The chord's root (Auto: onto the scale) and its notes above it, lowest
+// first, no doubles.
+int Intervals(const Arpeggiator::Settings& s, int note, Arpeggiator::ChordKind k, int* root, int* iv)
+{
+    using A = Arpeggiator;
+    int n   = 0;
+    *root   = note;
+    auto add = [&](int semis) {
+        for(int i = 0; i < n; i++)
+            if(iv[i] == semis)
+                return;
+        int i = n++;
+        for(; i > 0 && iv[i - 1] > semis; i--)
+            iv[i] = iv[i - 1];
+        iv[i] = semis;
+    };
+    const bool     fit  = k.type == A::kTypeAuto;
+    const uint16_t mask = A::ScaleMask(s.scale);
+    if(fit)
+    {
+        A::Settings t = s;
+        t.lock        = true;
+        t.range       = 1;
+        t.chord       = A::kTriad;
+        // Worked out in the middle of the keyboard, where nothing's moved
+        // in from past the end.
+        const int from = 60 + note % 12;
+        int       pool[A::kMaxPool];
+        const int m    = A::PoolNotes(t, from, pool);
+        *root          = note + pool[0] - from;
+        for(int i = 0; i + 1 < m; i++)
+            add(pool[i] - pool[0]);
+    }
+    else
+    {
+        static const uint8_t kTriads[A::kNumTypes][2] = {{4, 7}, {4, 7}, {3, 7}, {5, 7}, {3, 6}};
+        add(0);
+        add(kTriads[k.type][0]);
+        add(kTriads[k.type][1]);
+    }
+    // An extra: as named; with Auto the scale's own sixth, seventh or ninth
+    // (M7 is always the major one).
+    auto extra = [&](int named, int other) {
+        const bool has = (mask >> Wrap(*root + named - s.key, 12)) & 1;
+        const bool alt = (mask >> Wrap(*root + other - s.key, 12)) & 1;
+        add(fit && !has && alt ? other : named);
+    };
+    if(k.extras & kX6)
+        extra(9, 8);
+    if(k.extras & kX7)
+        extra(10, 11);
+    if(k.extras & kXM7)
+        add(11);
+    if(k.extras & kX9)
+        extra(14, 13);
+    return n;
+}
+} // namespace
+
+const char* Arpeggiator::TypeName(int t)
+{
+    return t >= 0 && t < kNumTypes ? kTypeNames[t] : "?";
+}
+const char* Arpeggiator::ExtraName(int x)
+{
+    return x >= 0 && x < kNumExtras ? kExtraNames[x] : "?";
+}
+const char* Arpeggiator::StrumDirName(int d)
+{
+    static const char* const kNames[kNumStrumDirs] = {"Up", "Down", "Up/Dn"};
+    return d >= 0 && d < kNumStrumDirs ? kNames[d] : "?";
+}
+const char* Arpeggiator::BassName(int b)
+{
+    static const char* const kNames[kMaxBass + 1] = {"Off", "Root", "Low"};
+    return b >= 0 && b <= kMaxBass ? kNames[b] : "?";
+}
+const char* Arpeggiator::TypeKeyName(int k)
+{
+    return k >= 0 && k < 12 ? kTypeKeyNames[k] : nullptr;
+}
+
+uint16_t Arpeggiator::PickKeys(int i)
+{
+    if(i < 0 || i >= kNumPicks)
+        return 0;
+    uint16_t keys = 0;
+    if(kPicks[i].type != kTypeAuto)
+        keys |= (uint16_t)(1u << kTypeKey[kPicks[i].type]);
+    for(int x = 0; x < 4; x++)
+        if(kPicks[i].extras & (1 << x))
+            keys |= (uint16_t)(1u << kExtraKey[x]);
+    return keys;
+}
+
+Arpeggiator::ChordKind Arpeggiator::KindFor(const Settings& s, uint16_t keys, int latest)
+{
+    ChordKind k{s.chord_type, 0};
+    for(int t = 1; t < kNumTypes; t++)
+        if((keys >> kTypeKey[t]) & 1)
+        {
+            k.type = (uint8_t)t;
+            if(kTypeKey[t] == latest)
+                break;
+        }
+    bool any = false;
+    for(int i = 0; i < 12; i++)
+        any = any || (((keys >> i) & 1) && kTypeKeyNames[i]);
+    if(!any) // nothing held: the page's extra too
+        k.extras = s.chord_extra > 0 && s.chord_extra < kNumExtras ? (uint8_t)(1u << (s.chord_extra - 1)) : 0;
+    for(int x = 0; x < 4; x++)
+        if((keys >> kExtraKey[x]) & 1)
+            k.extras |= (uint8_t)(1u << x);
+    return k;
+}
+
+int Arpeggiator::ChordNotes(const Settings& s, int note, ChordKind k, int* out, bool* bass)
+{
+    int       root, notes[kMaxChordNotes];
+    const int n = Intervals(s, note, k, &root, notes);
+    for(int i = 0; i < n; i++)
+        notes[i] += root;
+    // Turned over: the lowest up an octave, or the highest down.
+    for(int v = 0; v < s.voicing; v++)
+    {
+        const int low = notes[0] + 12;
+        int       i   = 0;
+        for(; i + 1 < n && notes[i + 1] < low; i++)
+            notes[i] = notes[i + 1];
+        notes[i] = low;
+    }
+    for(int v = 0; v > s.voicing; v--)
+    {
+        const int high = notes[n - 1] - 12;
+        int       i    = n - 1;
+        for(; i > 0 && notes[i - 1] > high; i--)
+            notes[i] = notes[i - 1];
+        notes[i] = high;
+    }
+    int m = 0;
+    if(bass)
+        *bass = false;
+    auto add = [&](int x) {
+        while(x > 127)
+            x -= 12;
+        while(x < 0)
+            x += 12;
+        for(int i = 0; i < m; i++)
+            if(out[i] == x)
+                return false;
+        out[m++] = x;
+        return true;
+    };
+    if(s.bass > 0)
+    {
+        const int b      = root - 12 * s.bass;
+        bool      in_use = false;
+        for(int i = 0; i < n; i++)
+            in_use = in_use || notes[i] == b;
+        if(!in_use && add(b) && bass)
+            *bass = true;
+    }
+    for(int i = 0; i < n; i++)
+        add(notes[i]);
+    return m;
+}
+
+void Arpeggiator::ChordText(const Settings& s, int note, ChordKind k, int transpose, char* out, int size)
+{
+    int       root, iv[kMaxChordNotes];
+    const int n   = Intervals(s, note, k, &root, iv);
+    uint16_t  pcs = 0;
+    for(int i = 0; i < n; i++)
+        pcs |= (uint16_t)(1u << (iv[i] % 12));
+    const char* suffix = nullptr;
+    for(const ChordShape& c : kChordShapes)
+        if(!suffix && c.mask == pcs)
+            suffix = c.suffix;
+    for(const ChordShape& c : kNinths)
+        if(!suffix && c.mask == pcs)
+            suffix = c.suffix;
+    const char* key = KeyName(root + transpose);
+    if(suffix)
+    {
+        snprintf(out, (size_t)size, "%s%s", key, suffix);
+        return;
+    }
+    // One with no name of its own: its triad's, and what's added.
+    auto        in   = [&](int i) { return (pcs >> i) & 1; };
+    const char* base = in(3) ? (in(7) ? "m" : "dim") : in(4) ? "" : in(5) ? "sus" : "";
+    snprintf(out, (size_t)size, "%s%s+%s%s%s%s", key, base, k.extras & kX6 ? "6" : "", k.extras & kX7 ? "7" : "",
+             k.extras & kXM7 ? "M7" : "", k.extras & kX9 ? "9" : "");
+}
+
+void Arpeggiator::KindText(ChordKind k, char* out, int size)
+{
+    for(const Kind& p : kPicks)
+        if(p.type == k.type && p.extras == k.extras)
+        {
+            snprintf(out, (size_t)size, "%s", p.name);
+            return;
+        }
+    snprintf(out, (size_t)size, "%s+%s%s%s%s", TypeName(k.type), k.extras & kX6 ? "6" : "",
+             k.extras & kX7 ? "7" : "", k.extras & kXM7 ? "M7" : "", k.extras & kX9 ? "9" : "");
+}
+
+Arpeggiator::ChordView Arpeggiator::GetChordView(int e) const
+{
+    const State& a = arps_[e];
+    if(!a.chord_mode)
+        return {0, -1, 0, {0, 0}, false};
+    return {a.type_keys, a.shown_note, a.transpose, a.shown, a.chord_down};
+}
+
+void Arpeggiator::SyncMode(int e)
+{
+    const bool chord = Get(e).mode == kChord;
+    if(arps_[e].chord_mode == chord)
+        return;
+    Stop(e);
+    arps_[e].chord_mode = chord;
+    arps_[e].shown_note = -1;
+}
+
+bool Arpeggiator::VoiceSounding(const State& a, int note) const
+{
+    for(const State::Voice& v : a.voices)
+        if(v.state == 2 && v.note == note)
+            return true;
+    return false;
+}
+
+void Arpeggiator::VoiceOff(State& a, int e, int v)
+{
+    const bool on     = a.voices[v].state == 2;
+    a.voices[v].state = 0;
+    if(on && !a.struck[a.voices[v].note] && note_fn_) // (a plain note may hold the same one)
+        note_fn_(e, a.voices[v].note, 0);
+}
+
+void Arpeggiator::PlainOff(int e, int note)
+{
+    State& a = arps_[e];
+    if(!a.struck[note])
+        return;
+    a.struck[note] = false;
+    if(!VoiceSounding(a, note) && note_fn_)
+        note_fn_(e, (uint8_t)note, 0);
+}
+
+void Arpeggiator::ChordRelease(int e)
+{
+    State& a = arps_[e];
+    for(int v = 0; v < kMaxChordNotes; v++)
+        VoiceOff(a, e, v);
+    a.chord_down = a.strike = a.reform = a.pedal_holds = false;
+}
+
+void Arpeggiator::ChordKeyDown(int e, uint8_t note, uint8_t velocity, int transpose)
+{
+    State&    a   = arps_[e];
+    const int raw = (int)note - transpose; // the key as it was pressed
+    a.active      = true;
+    a.held[note]  = true;
+    if(raw < kTypeOctave)
+    {
+        if((a.struck[note] || VoiceSounding(a, note)) && note_fn_)
+            note_fn_(e, note, 0); // struck again
+        a.struck[note] = true;
+        if(note_fn_)
+            note_fn_(e, note, velocity < 1 ? 1 : velocity);
+        return;
+    }
+    if(raw < kChordKeys)
+    {
+        const int k   = raw - kTypeOctave;
+        a.type_src[k] = (uint8_t)(note + 1);
+        a.type_keys |= (uint16_t)(1u << k);
+        if(IsTypeKey(k))
+            a.type_last = (int8_t)k;
+        if(a.chord_down && kTypeKeyNames[k])
+            a.reform = true;
+        return;
+    }
+    // Played by the next Tick(), in this same interrupt: a track's type
+    // keys land on its tick too, before or after it.
+    a.root        = note;
+    a.transpose   = (int8_t)transpose;
+    a.velocity    = velocity;
+    a.chord_down  = true;
+    a.strike      = true;
+    a.pedal_holds = false;
+}
+
+void Arpeggiator::ChordKeyUp(int e, uint8_t note, bool at_once)
+{
+    State& a     = arps_[e];
+    a.held[note] = false;
+    for(int k = 0; k < 12; k++)
+        if(a.type_src[k] == note + 1)
+        {
+            a.type_src[k] = 0;
+            a.type_keys &= (uint16_t)~(1u << k);
+        }
+    const bool pedal = a.pedal && !at_once; // a track's notes end when it says
+    if(!pedal)
+        PlainOff(e, note);
+    if(a.chord_down && a.root == note)
+    {
+        if(pedal)
+            a.pedal_holds = true;
+        else
+            ChordRelease(e);
+    }
+}
+
+void Arpeggiator::SetPedal(int e, bool down)
+{
+    State& a = arps_[e];
+    if(a.pedal == down)
+        return;
+    a.pedal = down;
+    if(down || !a.chord_mode)
+        return;
+    if(a.pedal_holds)
+        ChordRelease(e);
+    for(int n = 0; n < 128; n++)
+        if(a.struck[n] && !a.held[n])
+            PlainOff(e, n);
+}
+
+void Arpeggiator::ChordTick(int e)
+{
+    const Settings& s = Get(e);
+    State&          a = arps_[e];
+    // Voicing or Bass turned under a held chord is heard straight away: the
+    // same chord, laid out again.
+    const int8_t voiced = (int8_t)(s.voicing * (kMaxBass + 1) + s.bass);
+    const bool   relay  = a.chord_down && !a.strike && !a.reform && voiced != a.voiced;
+    a.voiced            = voiced;
+    if(a.strike || a.reform || relay)
+    {
+        const bool strike = a.strike;
+        a.strike = a.reform = false;
+        a.shown_note        = (int16_t)(a.root - a.transpose);
+        if(!relay)
+            a.shown = KindFor(s, a.type_keys, a.type_last);
+        int       notes[kMaxChordNotes];
+        const int n = ChordNotes(s, a.shown_note, a.shown, notes);
+        for(int i = 0; i < n; i++)
+        {
+            notes[i] += a.transpose;
+            while(notes[i] > 127)
+                notes[i] -= 12;
+            while(notes[i] < 0)
+                notes[i] += 12;
+        }
+        // A new chord ends the last one; a new type under the same one ends
+        // only the notes it hasn't got.
+        for(int v = 0; v < kMaxChordNotes; v++)
+        {
+            bool keep = false;
+            for(int i = 0; i < n && !strike && a.voices[v].state; i++)
+                keep = keep || notes[i] == a.voices[v].note;
+            if(!keep)
+                VoiceOff(a, e, v);
+        }
+        if(strike)
+            a.step++;
+        a.chord_ms      = ms_;
+        const bool down = s.strum_dir == 1 || (s.strum_dir == 2 && !(a.step & 1));
+        int        nth  = 0; // of the notes to start
+        for(int j = 0; j < n; j++)
+        {
+            const int i    = down ? n - 1 - j : j;
+            int       free = -1;
+            bool      have = false;
+            for(int v = 0; v < kMaxChordNotes; v++)
+            {
+                if(a.voices[v].state == 0)
+                    free = free < 0 ? v : free;
+                else if(a.voices[v].note == notes[i])
+                {
+                    have = true;
+                    if(a.voices[v].state == 1)
+                        a.voices[v].delay = (uint16_t)(nth++ * s.strum_ms);
+                }
+            }
+            if(have || free < 0)
+                continue;
+            // Loose: each note a little late and a little softer, by a throw
+            // fixed for the chord's place in the loop, so every time round
+            // (and the grid, and a print) is the same.
+            const uint32_t h    = Hash((uint32_t)a.step * 977u + (uint32_t)i * 131u + (uint32_t)a.root);
+            const int      late = (int)((h & 255u) * s.loose * 40u / 25500u); // up to 40 ms
+            const int      soft = (int)(((h >> 8) & 255u) * s.loose * 40u / 25500u);
+            const int      vel  = (int)a.velocity - soft;
+            a.voices[free]      = {(uint8_t)notes[i], (uint8_t)(vel < 1 ? 1 : vel), 1,
+                              (uint16_t)(nth++ * s.strum_ms + late)};
+        }
+    }
+    for(int v = 0; v < kMaxChordNotes; v++)
+    {
+        State::Voice& x = a.voices[v];
+        if(x.state != 1 || ms_ - a.chord_ms < x.delay)
+            continue;
+        if(a.struck[x.note] && note_fn_)
+            note_fn_(e, x.note, 0);
+        x.state = 2;
+        if(note_fn_)
+            note_fn_(e, x.note, x.velocity);
+    }
+}
+
 void Arpeggiator::NoteOff(int e)
 {
     State& a = arps_[e];
@@ -503,6 +956,16 @@ void Arpeggiator::Stop(int e)
 {
     NoteOff(e);
     State& a     = arps_[e];
+    if(a.chord_mode)
+    {
+        ChordRelease(e);
+        for(int n = 0; n < 128; n++)
+            PlainOff(e, n);
+        a.type_keys = 0;
+        a.type_last = -1;
+        for(uint8_t& t : a.type_src)
+            t = 0;
+    }
     for(bool& h : a.held)
         h = false;
     for(int n = 0; n < 128; n++)
@@ -607,6 +1070,13 @@ void ToSave(const Arpeggiator::Settings& s, bool own, Arpeggiator::SaveEntry* o)
     o->gate01    = s.gate01;
     o->swing01   = s.swing01;
     o->octave    = s.octave;
+    o->chord_type  = s.chord_type;
+    o->chord_extra = s.chord_extra;
+    o->voicing     = s.voicing;
+    o->bass        = s.bass;
+    o->strum_ms    = s.strum_ms;
+    o->loose       = s.loose;
+    o->strum_dir   = s.strum_dir;
 }
 uint8_t Fit(uint8_t v, int lo, int hi)
 {
@@ -633,6 +1103,15 @@ void FromSave(const Arpeggiator::SaveEntry& i, Arpeggiator::Settings* s)
     s->gate01    = i.gate01 >= 0.05f && i.gate01 <= 1.f ? i.gate01 : 0.6f;
     s->swing01   = i.swing01 >= 0.f && i.swing01 <= 1.f ? i.swing01 : 0.f;
     s->octave    = (int8_t)(i.octave < -2 ? -2 : i.octave > 2 ? 2 : i.octave);
+    s->chord_type  = Fit(i.chord_type, 0, A::kNumTypes - 1);
+    s->chord_extra = Fit(i.chord_extra, 0, A::kNumExtras - 1);
+    s->voicing     = (int8_t)(i.voicing < -A::kMaxVoicing  ? -A::kMaxVoicing
+                              : i.voicing > A::kMaxVoicing ? A::kMaxVoicing
+                                                           : i.voicing);
+    s->bass        = Fit(i.bass, 0, A::kMaxBass);
+    s->strum_ms    = Fit(i.strum_ms, 0, A::kMaxStrumMs);
+    s->loose       = Fit(i.loose, 0, 100);
+    s->strum_dir   = Fit(i.strum_dir, 0, A::kNumStrumDirs - 1);
 }
 } // namespace
 
@@ -672,11 +1151,17 @@ void Arpeggiator::StopAll()
         Stop(e);
 }
 
-void Arpeggiator::KeyDown(int e, uint8_t note, uint8_t velocity, bool at_once)
+void Arpeggiator::KeyDown(int e, uint8_t note, uint8_t velocity, bool at_once, int transpose)
 {
     if(e < 0 || e >= kInstances || note > 127)
         return;
+    SyncMode(e);
     State& a = arps_[e];
+    if(a.chord_mode)
+    {
+        ChordKeyDown(e, note, velocity, transpose);
+        return;
+    }
     if(!a.held[note])
     {
         a.held[note] = true;
@@ -710,6 +1195,11 @@ void Arpeggiator::KeyUp(int e, uint8_t note, bool at_once)
     if(e < 0 || e >= kInstances || note > 127)
         return;
     State& a = arps_[e];
+    if(a.chord_mode)
+    {
+        ChordKeyUp(e, note, at_once);
+        return;
+    }
     if(a.held[note])
     {
         a.held[note] = false;
@@ -784,6 +1274,15 @@ void Arpeggiator::Tick(uint64_t abs_tick, bool running, uint32_t now_ms)
     {
         const Settings& s = Get(e);
         State&          a = arps_[e];
+        SyncMode(e);
+        if(a.chord_mode)
+        {
+            if(s.on)
+                ChordTick(e);
+            else if(a.active)
+                Stop(e);
+            continue;
+        }
         if(!a.settled && ms_ - a.changed_ms >= kSettleMs)
         {
             a.settled = true;
@@ -980,7 +1479,8 @@ void RenderNote(int, uint8_t note, uint8_t velocity)
 }
 } // namespace
 
-int Arpeggiator::Render(const Settings& s, const KeyEvent* ev, int n, uint32_t len, RenderedNote* out, int max)
+int Arpeggiator::Render(const Settings& s, const KeyEvent* ev, int n, uint32_t len, RenderedNote* out, int max,
+                        float ms_per_tick, int transpose)
 {
     if(len == 0 || !out || max <= 0)
         return 0;
@@ -1024,11 +1524,11 @@ int Arpeggiator::Render(const Settings& s, const KeyEvent* ev, int n, uint32_t l
                 if(ev[next].tick < t)
                     continue;
                 if(ev[next].velocity > 0)
-                    KeyDown(arp, ev[next].note, ev[next].velocity, true);
+                    KeyDown(arp, ev[next].note, ev[next].velocity, true, transpose);
                 else
                     KeyUp(arp, ev[next].note, true);
             }
-            Tick(abs, true, (uint32_t)abs);
+            Tick(abs, true, s.mode == kChord ? (uint32_t)((float)abs * ms_per_tick) : (uint32_t)abs);
             if(lap == 3)
             {
                 bool any = false;

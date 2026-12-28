@@ -2975,6 +2975,11 @@ does nothing on a page until it has moved `kPickupMove` (2%) from where
 it was on arrival, then picks up as before. Algorithm's pickup target is
 also the centre of its step now.
 
+A change from the computer editor to a setting on the open page makes its
+knob let go in the same way: `Ui::KnobsLetGo()`, run around each editor
+message that can move a setting, compares the page's targets before and
+after, and the knob whose target moved waits to be turned to the new value.
+
 ### Gain staging: equal-power pan, a master limiter, dB meters
 
 Reported: synths sounded fine live but quiet once recorded into a
@@ -5934,8 +5939,7 @@ patterns and settings.
   notes read a tick early, which first looked like a print a tick out.
 
 ### Screens
-`Global:Arp` (three columns; B2 Gen/Phr with a moving star,
-`DrawStarToggle()`), then Setup (K1's travel repeats Rate, Tempo, Range;
+`Global:Arp` (three columns; B2 steps through the modes), then Setup (K1's travel repeats Rate, Tempo, Range;
 it takes over once it's in a zone for the setting already picked),
 Pattern (the pool as a ladder, the walk drawn through it), Phrase (a
 piano roll: height the note, length the note's, fill the velocity --
@@ -5947,6 +5951,24 @@ the chord dotted, Lock's key framed). A track's Arp page lists its
 patterns' arps. Editing a pattern that isn't playing shows no live state
 (`ArpLive()`). The MIDI grid sounds a note as it's added (`Ui::Preview()` → `GridPreview()` in the control interrupt,
 250 ms, straight on the engine).
+
+### Chord mode
+The third mode: one key plays a whole chord as it's pressed, not on a
+step. C4 up is the chord's key, C3-B3 chooses its kind (black keys the
+type, white keys what's added) and below C3 plays single notes. `KindFor()`
+turns the keys held, or the page's Type and Extra, into a `ChordKind`;
+Auto is the scale's own triad on that key. `ChordNotes()` builds the notes,
+turned over by Voicing with Bass below; `ChordTick()` plays what differs
+from what's sounding, so a type key under a held chord moves only the
+notes that change. Strum and Loose set when each note starts.
+- **Tracks record the keys, not the chords**, so the key, scale, voicing
+  and strum can change afterwards. Transpose moves chords, but leaves the
+  type keys' meaning alone. `Render()` draws the chords on the grid and
+  Print turns them into notes, as for the other modes.
+- **On the grid** picking a chord (hold B2, K2) writes the type keys as
+  one-step notes in the C3 octave (`SeqSetTypeKeys()`), the same events a
+  keyboard would record; deleting the chord deletes them.
+- `SaveEntry` has no reserved bytes left.
 
 ### Testing
 Every arp, sequencer or clock change is run through a host harness

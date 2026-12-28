@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "voice_shed.h"
 #include "svf_setup.h"
 #include <cstddef>
 #include "daisysp.h"
@@ -379,6 +380,12 @@ class EnsembleSynth
     // How many of the kMaxVoices slots new notes may use (1..16, MIDI
     // page K2). 10 at power-on; idle slots cost nothing, so this is a
     // ceiling for big chords, sustain and long releases.
+    // For VoiceGuard (voice_guard.h), from the audio callback: notes sounding,
+    // the lowest key held, and letting go of one note over a few ms.
+    int  SoundingVoices() const;
+    int  LowestHeldNote() const;
+    bool ShedVoice(int keep_note, bool fast);
+
     void SetMaxVoices(int n);
     int  GetMaxVoices() const { return max_voices_; }
     static constexpr int kDefaultVoices = 10;
@@ -418,7 +425,9 @@ class EnsembleSynth
         int      pitch_note  = 60; // the note it plays, kept for its release tail (pitch bend)
         uint8_t  velocity     = 100;
         uint32_t triggered_at = 0;
+        bool     shed         = false; // let go by ShedVoice(), fading out
     };
+    VoiceShed::Info ShedInfo(int i) const;
     Voice    voices_[kMaxVoices];
     int      max_voices_ = kDefaultVoices;
     uint32_t trigger_seq_ = 0;
