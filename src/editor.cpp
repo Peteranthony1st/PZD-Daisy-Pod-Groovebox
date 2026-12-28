@@ -599,7 +599,7 @@ struct EditorUi
          USHOW(snprintf(o, n, "%d BPM", (int)(u->tempo_->GetBpm() + 0.5f)))},
         {"Tempo", "Bars", kNumber, 1, 16, "", 0, UGET(u->tempo_->GetBars()),
          USET(if(!u->tempo_->IsLocked()) {
-             const int most = TempoClock::MaxBarsForBpm(u->tempo_->GetBpm());
+             const int most = u->tempo_->GetMaxBars();
              u->tempo_->SetBars((int)v < most ? (int)v : most);
          }),
          USHOW(snprintf(o, n, "%d", u->tempo_->GetBars()))},

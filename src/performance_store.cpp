@@ -1983,8 +1983,7 @@ bool Load(int          slot,
         for(int i = 0; i < num_layers; i++)
             layers[i].Clear();
 
-        tempo.SetBpm(hdr.bpm);
-        tempo.SetBars(hdr.bars);
+        tempo.Restore(hdr.bpm, hdr.bars); // MIDI tracks can have more bars than audio fits
         tempo.SetMetronomeEnabled(hdr.metronome_enabled != 0);
         tempo.SetMetronomeVolume01(hdr.metronome_vol01);
         // Every restored layer's play_pos_ starts at 0 (see

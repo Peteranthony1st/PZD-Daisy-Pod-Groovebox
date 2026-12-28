@@ -398,14 +398,17 @@ void Ui::Update(const UiControlEvents& events)
     // Once any layer holds a recording, lock the tempo so BPM/Bars can't
     // be changed out from under it; unlock once every layer is empty
     // again so a fresh song can pick a new tempo.
+    // (From the count-in on: the length it'll record is settled there.)
     bool any_content = false;
     for(int i = 0; i < num_layers_; i++)
-        if(layers_[i].HasContent())
+        if(layers_[i].HasContent() || layers_[i].GetState() == LayerState::ArmedCountIn)
             any_content = true;
     if(any_content)
         tempo_->Lock();
     else
         tempo_->Unlock();
+    // MIDI notes alone play at any tempo: Bars stays as it is.
+    tempo_->SetKeepBars(SeqHasNotes());
 
     UpdateLeds();
 
@@ -2799,9 +2802,9 @@ void Ui::OnButton1Long()
     else if((screen_ == Screen::Home || screen_ == Screen::SeqTrack) && HomeSeqTrack() >= 0)
         SeqRecord(HomeSeqTrack()); // hold = record/overdub, as on a layer
     else if(screen_ == Screen::Home)
-        layers_[cursor_layer_].OnRecordButtonLongPress(*tempo_);
+        RecordLayer(layers_[cursor_layer_]);
     else if(screen_ == Screen::Layer && layer_page_ == LayerPage::Status)
-        Cur().OnRecordButtonLongPress(*tempo_);
+        RecordLayer(Cur());
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::SdMgmt
             && sd_mgmt_in_folder_ && !SdMgmtAtFolderList())
         TriggerSdMgmtDuplicate();
@@ -3346,7 +3349,7 @@ void Ui::SyncPickupTargets(KnobContext ctx)
                 // -0.01 matches the forward map's own epsilon (see
                 // ApplyKnobs() below) so k2==1.0 still floors to exactly
                 // max_bars, not max_bars+1.
-                float max_bars_span = (float)TempoClock::MaxBarsForBpm(tempo_->GetBpm()) - 0.01f;
+                float max_bars_span = (float)tempo_->GetMaxBars() - 0.01f;
                 k2_pickup_raw_[i] = Clampf(
                     ((float)(tempo_->GetBars() - 1) + 0.5f) / max_bars_span, 0.f, 1.f);
             }
@@ -4421,7 +4424,7 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                     // flat 16. -0.01 keeps k2==1.0 landing on exactly
                     // max_bars (see SyncPickupTargets()'s matching inverse).
                     float max_bars_span
-                        = (float)TempoClock::MaxBarsForBpm(tempo_->GetBpm()) - 0.01f;
+                        = (float)tempo_->GetMaxBars() - 0.01f;
                     tempo_->SetBars(1 + (int)(k2 * max_bars_span));
                 }
             }
@@ -6292,7 +6295,8 @@ void Ui::DrawHome()
         }
     }
     // What the boxes are, in the gap above the footer.
-    const char* what = "Audio Tracks";
+    char        note[40];
+    const char* what = LayerNote(note, sizeof(note)) ? note : "Audio Tracks";
     TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(what)) / 2, 44, what, true);
 
     // Master Volume/Metronome Volume shown live from their actual
@@ -6344,6 +6348,43 @@ void Ui::DrawHome()
 // reading as "barely there" -- cheap to do here (63 floats, ~30Hz redraw)
 // versus the buffer itself (up to 1.6M raw samples), which is exactly why
 // the cache exists in the first place.
+bool Ui::SeqHasNotes() const
+{
+    if(!seq_)
+        return false;
+    for(int t = 0; t < MidiSequencer::kTracks; t++)
+    {
+        const MidiSequencer::State st = seq_->GetState(t);
+        if(st == MidiSequencer::State::Armed || st == MidiSequencer::State::Recording)
+            return true;
+        for(int p = 0; p < MidiSequencer::kPatterns; p++)
+            if(seq_->PatternHasNotes(t, p))
+                return true;
+    }
+    return false;
+}
+
+void Ui::RecordLayer(LooperLayer& layer)
+{
+    if(layer.GetState() == LayerState::Empty && !tempo_->FitsAudio())
+    {
+        layer_note_ms_ = System::GetNow();
+        layer_note_    = true;
+        return;
+    }
+    layer.OnRecordButtonLongPress(*tempo_);
+}
+
+bool Ui::LayerNote(char* out, size_t size)
+{
+    if(layer_note_ && System::GetNow() - layer_note_ms_ >= kUndoStatusTimeoutMs)
+        layer_note_ = false;
+    if(layer_note_)
+        snprintf(out, size, "Audio: %d bars max at %d BPM", TempoClock::MaxBarsForBpm(tempo_->GetBpm()),
+                 (int)(tempo_->GetBpm() + 0.5f));
+    return layer_note_;
+}
+
 void Ui::SeqRecord(int t)
 {
     if(!seq_ || t < 0 || !MidiSequencer::CanArm(seq_->GetState(t)))
@@ -7320,6 +7361,12 @@ void Ui::StartSeqPrint(int t)
     if(st != LayerState::Empty && st != LayerState::Playing && st != LayerState::Paused)
     {
         snprintf(seq_print_status_, sizeof(seq_print_status_), "L%d is busy", seq_print_dest_ + 1);
+        return;
+    }
+    if(st == LayerState::Empty && !tempo_->FitsAudio())
+    {
+        snprintf(seq_print_status_, sizeof(seq_print_status_), "Audio: %d bars max here",
+                 TempoClock::MaxBarsForBpm(tempo_->GetBpm()));
         return;
     }
     // The tracks it takes (and their engines) -- a paused one is started
@@ -8390,7 +8437,11 @@ void Ui::DrawLayerScreen()
                 bool draw_ph = (st == LayerState::Playing || st == LayerState::Paused
                                 || st == LayerState::Overdubbing
                                 || st == LayerState::ArmedOverdubCountIn);
-                DrawWaveform(Cur().GetWaveformPeaks(), draw_ph, Cur().GetPlayPos01());
+                char note[40];
+                if(LayerNote(note, sizeof(note)))
+                    TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(note)) / 2, 30, note, true);
+                else
+                    DrawWaveform(Cur().GetWaveformPeaks(), draw_ph, Cur().GetPlayPos01());
             }
 
             // Actual values, not the pickup-tracking array -- see the
@@ -8800,7 +8851,7 @@ void Ui::DrawGlobalScreen()
             disp_->DrawRect(30 + i * 24, 33, 30 + i * 24 + 20, 37, true, i == beat);
 
         const int bars     = tempo_->GetBars();
-        const int max_bars = TempoClock::MaxBarsForBpm(tempo_->GetBpm());
+        const int max_bars = tempo_->GetMaxBars();
         const int pitch    = 96 / max_bars < 12 ? 96 / max_bars : 12;
         for(int i = 0; i < max_bars; i++)
         {
@@ -11328,6 +11379,12 @@ void Ui::StartLiveExport(bool for_microdexed)
     {
         // The looper's clock is what finds bar 1 and counts the loops.
         snprintf(export_status_, sizeof(export_status_), "Turn the looper on");
+        return;
+    }
+    if(tempo_->GetLoopLengthSamples() > live_->Capacity())
+    {
+        snprintf(export_status_, sizeof(export_status_), "Loop over %d s",
+                 (int)((float)live_->Capacity() / tempo_->GetSampleRate()));
         return;
     }
     // It records into the undo buffer: overdubs carry on while it's lent

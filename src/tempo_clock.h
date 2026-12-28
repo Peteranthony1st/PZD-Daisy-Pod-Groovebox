@@ -72,6 +72,18 @@ class TempoClock
     // hold. Below ~200 BPM this is the real limit; at/above it the
     // existing absolute ceiling of 16 is already satisfied on its own.
     static int MaxBarsForBpm(float bpm);
+    // MIDI tracks hold notes: changing BPM then leaves Bars alone, as notes
+    // fit a bar at any tempo. The loop can outgrow the layers' buffers that
+    // way, so recording audio checks FitsAudio() first.
+    void  SetKeepBars(bool keep);
+    // The most SetBars() takes now: MaxBarsForBpm(), or while Bars are kept
+    // as many as there have been.
+    int   GetMaxBars() const;
+    // Both at once, as a Performance saved them: no limit but 16 bars (the
+    // next SetKeepBars() settles it).
+    void  Restore(float bpm, int bars);
+    // The loop is short enough to record audio into.
+    bool  FitsAudio() const { return bars_ <= MaxBarsForBpm(bpm_); }
     void  Lock() { locked_ = true; }
     void  Unlock() { locked_ = false; }
     bool  IsLocked() const { return locked_; }
@@ -167,10 +179,18 @@ class TempoClock
 
   private:
     float SamplesPerBeat() const;
+    // phase_samples_ rescaled to a new BPM: the same place in the beat.
+    void  Retime();
 
     float  sample_rate_ = 48000.f;
     float  bpm_         = 100.f;
     int    bars_        = 4;
+    bool   keep_bars_   = false;
+    int    most_bars_   = 4; // the most Bars has been while kept
+    // The BPM phase_samples_ counts in, and its samples per beat: the audio
+    // callback moves them on to bpm_ (see Retime()).
+    float  phase_bpm_   = 100.f;
+    float  phase_spb_   = 28800.f;
     bool   locked_      = false;
 
     bool   metronome_enabled_ = true;

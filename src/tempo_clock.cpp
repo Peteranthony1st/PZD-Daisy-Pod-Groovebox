@@ -17,6 +17,10 @@ void TempoClock::Init(float sample_rate)
     sample_rate_          = sample_rate;
     bpm_                  = 100.f;
     bars_                 = 4;
+    keep_bars_            = false;
+    most_bars_            = 4;
+    phase_bpm_            = bpm_;
+    phase_spb_            = SamplesPerBeat();
     locked_               = false;
     metronome_enabled_    = true;
     metronome_vol_        = 0.30f;
@@ -34,19 +38,24 @@ void TempoClock::Init(float sample_rate)
     click_decay_coeff_ = expf(-1.f / (0.012f * sample_rate_));
 }
 
-// Called once per sample from Process() (itself ITCM, called once per
-// sample from main.cpp's AudioCallback) -- a real, standalone (confirmed
-// in the link map) miss, same pattern as everywhere else. See itcm.h's
-// own comment.
-DSY_ITCM_TEXT
 float TempoClock::SamplesPerBeat() const
 {
     return (60.f / bpm_) * sample_rate_;
 }
 
+// Without this the loop position would jump as BPM is turned, back or
+// forward by part of a beat, cutting MIDI notes off and playing some twice.
+__attribute__((noinline)) void TempoClock::Retime()
+{
+    const float bpm = bpm_; // (the main loop can change it at any time)
+    phase_samples_ *= (double)phase_bpm_ / (double)bpm;
+    phase_bpm_ = bpm;
+    phase_spb_ = (60.f / bpm) * sample_rate_;
+}
+
 uint32_t TempoClock::GetLoopTick(uint32_t ppq) const
 {
-    const float spb   = SamplesPerBeat();
+    const float spb   = phase_spb_;
     uint32_t    beats = (uint32_t)(GetBarInLoop() * kBeatsPerBar + GetBeatInBar());
     uint32_t    frac  = spb > 0.f ? (uint32_t)((float)phase_samples_ / spb * (float)ppq) : 0;
     return beats * ppq + (frac < ppq ? frac : ppq - 1);
@@ -54,7 +63,7 @@ uint32_t TempoClock::GetLoopTick(uint32_t ppq) const
 
 double TempoClock::GetLoopBeats() const
 {
-    const float spb   = SamplesPerBeat();
+    const float spb   = phase_spb_;
     const int   beats = GetBarInLoop() * kBeatsPerBar + GetBeatInBar();
     return (double)beats + (spb > 0.f ? phase_samples_ / (double)spb : 0.0);
 }
@@ -66,7 +75,8 @@ void TempoClock::SetBpm(float bpm)
     bpm_ = Clamp(bpm, 50.f, 240.f);
     // A slower tempo fits fewer bars in kMaxLoopSeconds: Bars comes down
     // with it (as SetBars() would, and a Performance's load does), so the
-    // loop never outgrows the layers' buffers.
+    // loop never outgrows the layers' buffers. (Not while MIDI tracks hold
+    // notes: see SetKeepBars().)
     SetBars(bars_);
 }
 
@@ -81,11 +91,37 @@ int TempoClock::MaxBarsForBpm(float bpm)
     return max_bars > 16 ? 16 : (max_bars < 1 ? 1 : max_bars);
 }
 
+int TempoClock::GetMaxBars() const
+{
+    const int fits = MaxBarsForBpm(bpm_);
+    return keep_bars_ && most_bars_ > fits ? most_bars_ : fits;
+}
+
+void TempoClock::SetKeepBars(bool keep)
+{
+    if(!keep || !keep_bars_ || bars_ > most_bars_)
+        most_bars_ = bars_;
+    keep_bars_ = keep;
+    if(!keep && !FitsAudio())
+        SetBars(bars_);
+}
+
+void TempoClock::Restore(float bpm, int bars)
+{
+    if(locked_)
+        return;
+    bpm_       = Clamp(bpm, 50.f, 240.f);
+    bars_      = bars < 1 ? 1 : (bars > 16 ? 16 : bars);
+    most_bars_ = bars_;
+    if(bar_in_loop_ >= bars_)
+        bar_in_loop_ = 0;
+}
+
 void TempoClock::SetBars(int bars)
 {
     if(locked_)
         return;
-    int ceiling = MaxBarsForBpm(bpm_);
+    int ceiling = GetMaxBars();
     bars_       = bars < 1 ? 1 : (bars > ceiling ? ceiling : bars);
     if(bar_in_loop_ >= bars_)
         bar_in_loop_ = 0; // avoid a stale "Bar 5 of 3"-style display if Bars shrinks
@@ -136,7 +172,8 @@ void TempoClock::ResetPhase()
 
 void TempoClock::SetPhaseToPosition(float pos_samples)
 {
-    float spb = SamplesPerBeat();
+    Retime(); // pos_samples is at the BPM now
+    float spb = phase_spb_;
     if(spb <= 0.f)
         return;
 
@@ -171,8 +208,10 @@ TempoClock::TempoTick TempoClock::Process(float speed)
 {
     TempoTick tick{false, false, false, false, false, false};
 
+    if(bpm_ != phase_bpm_)
+        Retime();
     phase_samples_ += (double)speed;
-    const float spb = SamplesPerBeat();
+    const float spb = phase_spb_;
     if(phase_samples_ >= spb)
     {
         phase_samples_ -= spb;

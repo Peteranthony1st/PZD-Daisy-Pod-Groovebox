@@ -576,8 +576,8 @@ ignores incoming clock and keeps its own tempo.
 
 - **Tempo** — while no audio track holds a recording, the tempo is the
   sender's, measured over a bar of clocks so it holds steady (K1 doesn't
-  set it while clock arrives). A slower tempo fits fewer bars, as when
-  set by hand.
+  set it while clock arrives). MIDI tracks keep their bars at any tempo;
+  audio fits fewer at a slow one.
 - **Start** goes to bar 1 with everything playing, **Stop** holds
   everything where it is, and **Continue** carries on from there (MIDI
   track chains keep their place). **Song Position** moves within the
@@ -1066,7 +1066,7 @@ capture in progress.
 | Global: Synths | Master Vol | Bypass Vol | Toggle the CPU profile view | — (push encoder to enter the Mixer for the eight engines, Bypass, Master) |
 | Global: Sends | Pick a channel | Its Reverb or Delay send | Knob 2 → Reverb | Knob 2 → Delay |
 | Global: Duck | — | — | Toggle the sidechain on/off | — (push encoder to enter its pages) |
-| Global: Tempo | BPM (50–240; the sender's while following MIDI clock) | Bars (1–16, lower-capped at slower BPM) | Toggle metronome | Tap = Clock Int/Ext (saved immediately), Hold 800ms = Save as startup default |
+| Global: Tempo | BPM (50–240; the sender's while following MIDI clock) | Bars (1–16; audio fits fewer at a slow BPM) | Toggle metronome | Tap = Clock Int/Ext (saved immediately), Hold 800ms = Save as startup default |
 | Global: Speed | Vari-speed | — | Cycle Normal/Scrub/Freeze | Reset to 1.0x |
 | Global: Filter | Cutoff | Resonance | Cycle filter mode | — |
 | Global: Reverb | Size (= Decay) | — | — | — |

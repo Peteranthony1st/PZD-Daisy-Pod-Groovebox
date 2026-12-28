@@ -2265,6 +2265,12 @@ class Ui
     int      grid_edit_pick_ = 0; // B2 held on a chord: K2's place in the list
     void DrawHomeSeqPage();
     void        SeqRecord(int t); // B1 hold
+    // Any MIDI track with notes in any pattern, or recording some.
+    bool        SeqHasNotes() const;
+    // B1 held on an audio track. An empty one records a whole loop, so one
+    // too long for it (MIDI tracks at a slow tempo) says so instead.
+    void        RecordLayer(LooperLayer& layer);
+    bool        LayerNote(char* out, size_t size); // that message, while it shows
     void        SeqClearAll();    // every track Empty (New, and before a Load)
     // A Synth Snapshot's engines applied (Global:Snap load, and a
     // Performance load). true = the Sampler's kit is missing.
@@ -2702,6 +2708,8 @@ class Ui
     // message of its own; the waveform/audio change is feedback enough).
     char     undo_status_[24]       = {};
     uint32_t undo_status_set_ms_    = 0;
+    bool     layer_note_            = false; // see RecordLayer()
+    uint32_t layer_note_ms_         = 0;
 
     // --- Granular engine (Screen::Granular) -----------------------------
     GranularEngine*    granular_             = nullptr;

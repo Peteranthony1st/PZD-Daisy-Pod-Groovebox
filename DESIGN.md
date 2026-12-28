@@ -372,6 +372,17 @@ truth:
   subsequent layer's recording is exactly the same length and they all
   loop in perfect sync — this is what "shared master length" means in
   practice.
+- **MIDI tracks don't lock it**: their notes are in ticks, so they play at
+  any BPM. While any pattern holds notes (`Ui::SeqHasNotes()`,
+  `TempoClock::SetKeepBars()`) a slower BPM leaves Bars as it is, past
+  `MaxBarsForBpm()` if need be: cutting it would shorten every track. Only
+  audio needs the 19.2 s ceiling, so an empty layer (B1 held, or Print)
+  checks `FitsAudio()` and says how many bars fit instead of arming, and a
+  live export checks its own room. With no notes left, Bars comes down to
+  what fits. BPM is locked from an empty layer's count-in on.
+- Turning BPM keeps the place in the beat: the audio callback rescales the
+  phase (`TempoClock::Retime()`), so the loop position never jumps and the
+  sequencer neither cuts notes off nor plays them twice.
 - Changing BPM only affects *future* recordings once unlocked; it does
   not retroactively time-stretch anything already captured.
 
