@@ -114,8 +114,8 @@ class Ui
               size_t                        sample_synth_capture_capacity,
               volatile bool*                sample_synth_capturing,
               volatile size_t*              sample_synth_capture_write_pos,
-              float*                        undo_backup_l,
-              float*                        undo_backup_r,
+              int16_t*                      undo_backup_l,
+              int16_t*                      undo_backup_r,
               int*                          undo_owner_layer,
               size_t*                       undo_backup_len);
 
@@ -368,6 +368,9 @@ class Ui
     // AudioCallback(), TempoClock::Process(), LooperLayer::Process().
     // 1.0 (default) = normal.
     float GetProjectSpeed() const { return project_speed_; }
+    TapeReel::Mode GetReelMode() const { return (TapeReel::Mode)reel_mode_; }
+    uint32_t       GetReelClicks() const { return reel_clicks_; }
+    bool           IsSongPlaying() const { return song_playing_ && !song_waiting_; }
 
     // Per-engine on/off (Global:Granular, Button1 tap) -- pulled forward
     // from the granular-rewrite plan's Stage 4 once real hardware
@@ -475,7 +478,9 @@ class Ui
         Duck,
         // Home's Live FX, entered from its page on Home (after Song): the
         // 16 effects, the encoder picking one.
-        LiveFx
+        LiveFx,
+        // The song's speed and its tape reel, entered from Global:Speed.
+        Speed
     };
     // Shared save/load interaction state for Global:File, Pad Preset, and
     // Grains Preset -- only one of those three pages is ever visible at
@@ -493,19 +498,6 @@ class Ui
         Idle,
         ChoosingSave,
         BrowsingLoad
-    };
-    // Global:Speed's own transport sub-mode, cycled by a Button1 short
-    // tap. Normal: encoder rotation does nothing here. Scrub: encoder
-    // rotation nudges every layer's play_pos_ together (see ScrubBy()),
-    // normal tempo-driven playback keeps advancing underneath. Freeze:
-    // encoder rotation moves a small frozen "drone" window instead (see
-    // NudgeFreeze()) -- normal playback genuinely stops advancing while
-    // active, see LooperLayer::SetFreezeActive()'s own doc comment.
-    enum class SpeedTransportMode
-    {
-        Normal,
-        Scrub,
-        Freeze
     };
     enum class LayerPage
     {
@@ -685,8 +677,8 @@ class Ui
         // Loop / One shot / Ping pong, B2 cycles each grain's Direction
         // Forward / Reverse / Random.
         Scan,
-        // Rhythm pattern (B1) and its Speed (B2); no knobs. Ours, not the
-        // GR-1's.
+        // Rhythm pattern (B1) and its Speed (B2). K1 with Rhythm Off:
+        // Random, how unevenly the grains are spaced. Ours, not the GR-1's.
         Rhythm,
         // Loop Start + Loop End: the range the pointers scan within.
         Loop,
@@ -1086,7 +1078,7 @@ class Ui
         GlobalSampleSynth, // no continuous knobs -- Button1 toggle only, same as GlobalLooper
         GranularGrain,    // Grain Size + Density
         GranularPosition, // Position + Spray
-        GranularRhythm,   // no knobs -- Button1/Button2 only
+        GranularRhythm,   // Random, with Rhythm Off
         GranularScan,     // Scan only
         GranularLoop,     // Loop Start + Loop End
         GranularPitch,
@@ -1289,10 +1281,13 @@ class Ui
     static constexpr float kPickupMove = 0.02f; // 2% of travel -- well above pot noise
     float k1_entry_raw_ = 0.f, k2_entry_raw_ = 0.f;
     bool  k1_moved_ = false, k2_moved_ = false;
-    // Shared by Global:Speed's knob path (ApplyKnobs()) and its Button2
-    // reset-to-1.0x -- two call sites, unlike most other global knobs
-    // which only ever get set from one place.
-    void SetProjectSpeed01(float v);
+    // Global Speed in whole semitones, so what's recorded at any speed is
+    // still in tune at 0: -12 (half speed) .. +12 (double).
+    static constexpr int kSpeedSemis = 12;
+    static constexpr int kSpeedSteps = 2 * kSpeedSemis + 1;
+    void  SetSpeedSemis(int semis);
+    void  SetProjectSpeed01(float v); // a knob's: equal zones, each a little sticky
+    float GetProjectSpeed01() const { return ((float)(speed_semis_ + kSpeedSemis) + 0.5f) / (float)kSpeedSteps; }
     // Seeds k1_pickup_raw_/k2_pickup_raw_[ctx] with this context's actual
     // current value(s) (e.g. Cur().GetFilterCutoff01() for LayerFilter),
     // called right where ApplyKnobs() re-arms `engaged` on a context
@@ -1328,7 +1323,8 @@ class Ui
     // "now browsing X:" header once drilled into one.
     static const char* SdMgmtFolderShortLabel(SdMgmtFolder f);
     void DrawExportScreen();
-    void DrawSpeedScreen();
+    void DrawSpeedPage();   // Global:Speed, the way in
+    void DrawSpeedScreen(); // Screen::Speed
     void DrawGranularScreen();
     void DrawMixerScreen();
     void DrawDexedScreen();
@@ -1490,16 +1486,13 @@ class Ui
     // DrawGranularWaveform() with the live engine's own peaks, Position,
     // grain span and voice pointers -- every Grains page uses this.
     void DrawGranularWaveformLive(float range_start01 = -1.f, float range_end01 = -1.f);
-    // Encoder rotation while Global:Speed's transport mode is Scrub (see
-    // speed_transport_mode_) -- nudges every non-empty layer's play_pos_
-    // by the same raw-sample amount, keeping them all pointing at the
-    // same shared timeline position, like scratching a physical tape loop.
-    void ScrubBy(int32_t inc);
-    // Encoder rotation while Global:Speed's transport mode is Freeze --
-    // same per-layer raw-sample nudge as ScrubBy(), but moves each
-    // layer's frozen drone window instead (LooperLayer::NudgeFreeze()),
-    // so scrubbing selects which part of the loop the drone plays.
-    void NudgeFreezeBy(int32_t inc);
+    // Screen::Speed's tape reel (see tape_reel.h): the encoder turns it,
+    // playing or grabbed; B1 grabs it and lets go, B1 held winds it back
+    // and B2 held on. Not while anything's recording, which needs the tape
+    // to run, nor with the Looper off. Update() works out the mode.
+    bool        ReelOnPage() const { return screen_ == Screen::Speed; }
+    const char* ReelBusy() const; // why it can't be used now, or nullptr
+    void        UpdateReel();
 
     // --- SD save/load (Global:File page) -----------------------------
     // Refreshes file_slots_/file_slot_count_ from the card -- called
@@ -1730,6 +1723,16 @@ class Ui
     // resets the trim points to 0..1 (no trim) so an old trim range never
     // silently carries over onto an unrelated new capture.
     void OnNewGranularCapture(size_t full_len);
+    // Direct Record (Grains' and SMPVO's Capture pages): stop and use what
+    // was recorded, watch for full/page left, and throw one away.
+    void FinishGranularCapture();
+    void FinishSampleSynthCapture();
+    void UpdateDirectRecord();
+    void DropGranularCapture();
+    void DropDirectRecord();
+    void PressDirectRecord();
+    void DrawDirectRecord(size_t pos, size_t capacity);
+    void DrawDirectCount();
     // Recomputes the sub-range passed to granular_->SetSource() from
     // granular_trim_start01_/end01_ against granular_capture_full_len_
     // (enforcing a minimum gap so the two points can't cross), and
@@ -2458,12 +2461,15 @@ class Ui
 
     // Global:Speed -- live-performance controls, deliberately NEVER
     // persisted (Save/Load/PREFS.DAT) -- same treatment as master volume.
-    // 0.5f defaults to exactly 1.0x via SpeedCurve01()'s dead zone, so no
-    // extra Init()-time recompute is needed the way master_volume_ needs.
-    float project_speed01_   = 0.5f; // raw 0..1
-    float project_speed_     = 1.f;  // actual multiplier, read every audio block
-    SpeedTransportMode speed_transport_mode_ = SpeedTransportMode::Normal; // Global:Speed only -- see HandleEncoder()
-    uint32_t last_scrub_tick_ms_ = 0; // for ScrubBy()'s turn-speed acceleration
+    int   speed_semis_       = 0;
+    float project_speed_     = 1.f; // 2^(semis/12), read every audio block
+    bool   reel_grabbed_ = false;
+    int8_t reel_wind_    = 0; // -1 back, +1 on, while its button's held
+    volatile uint8_t  reel_mode_   = TapeReel::kPlay; // read by the audio
+    volatile uint32_t reel_clicks_ = 0;               // detents turned in all
+#ifdef CPU_AUDIT
+    int reel_test_ = 0, reel_scrub_ = 0;
+#endif
 
 
     // Hardware PWM channels for LED1-Green/LED1-Blue/LED2-Red -- set once
@@ -2764,10 +2770,14 @@ class Ui
     // of these on the Capture page: Direct, Layer 1, Layer 2, Layer 3,
     // Layer 4, Import, back to Direct.
     int granular_capture_source_ = -1;
-    // Edge-detection for Direct Record's press-to-start/release-to-stop
-    // gesture (see HandleButton2()) -- also catches the ISR's own
-    // auto-stop when the 5s buffer fills while Button2 is still held.
+    // A Direct Record is under way (a press starts it, the next stops it:
+    // see HandleButton2()). Still set once the audio side has stopped at a
+    // full buffer, until UpdateDirectRecord() has finished it off.
     bool granular_was_capturing_ = false;
+    bool     direct_counting_    = false; // the 3 2 1 before a Direct Record
+    uint32_t direct_count_ms_    = 0;     // when it began
+    static constexpr uint32_t kDirectCountMs = 3000;
+    bool btn2_was_down_          = false; // HandleButton2()'s, to see a press begin
     char granular_capture_status_[24] = {}; // last From-Layer/Import result
 
     // --- Grains WAV import (granular_capture_source_ == -2) -------------
@@ -2893,8 +2903,8 @@ class Ui
     // a pending Undo) and, on a successful Undo, writes -1 back through
     // it to invalidate ownership -- same "main.cpp owns the buffer, Ui
     // gets a pointer to use it" convention as every scope buffer above.
-    float*  undo_backup_l_    = nullptr;
-    float*  undo_backup_r_    = nullptr;
+    int16_t* undo_backup_l_   = nullptr;
+    int16_t* undo_backup_r_   = nullptr;
     int*    undo_owner_layer_ = nullptr;
     size_t* undo_backup_len_  = nullptr;
 

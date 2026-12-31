@@ -97,7 +97,8 @@ void GranularEngine::Init(float sample_rate)
     SetSustain01(sustain01_);
     SetRelease01(release01_);
     SetOutputLevel01(output_level01_);
-    SetDensity01(density01_);
+    LoadDensity01(density01_);
+    HoldLevel();
 }
 
 void GranularEngine::SetOutputLevel01(float v01)
@@ -391,7 +392,8 @@ void GranularEngine::NoteOn(uint8_t note, uint8_t velocity)
         {
             float note_mult = grain_follows_note_ ? vc.note_rate : 1.f;
             TriggerGrain(vi, -1, PointerSamples(vc),
-                         grain_tune_rate_ * note_mult * ResolveDirectionSign(), vc.note_gain);
+                         grain_tune_rate_ * tape_ratio_ * note_mult * ResolveDirectionSign(),
+                         vc.note_gain);
         }
         vc.rhythm_step = 1 % kRhythmSteps;
         int sounding   = 0;
@@ -428,15 +430,71 @@ void GranularEngine::AllNotesOff()
     }
 }
 
-void GranularEngine::SetSize01(float v01)
+void GranularEngine::LoadSize01(float v01)
 {
     size01_ = Clampf(v01, 0.f, 1.f);
 }
 
-void GranularEngine::SetDensity01(float v01)
+void GranularEngine::LoadDensity01(float v01)
 {
     density01_  = Clampf(v01, 0.f, 1.f);
     density_hz_ = kMinDensityHz * powf(kMaxDensityHz / kMinDensityHz, density01_);
+    overlap_    = GetSizeMs() * 0.001f * density_hz_;
+}
+
+void GranularEngine::ApplyOverlap()
+{
+    const float hz = Clampf(overlap_ / (GetSizeMs() * 0.001f), kMinDensityHz, kMaxDensityHz);
+    density01_     = Clampf(logf(hz / kMinDensityHz) / logf(kMaxDensityHz / kMinDensityHz), 0.f, 1.f);
+    density_hz_    = hz;
+    HoldLevel();
+}
+
+float GranularEngine::LevelMakeup() const
+{
+    if(rhythm_index_ != 0)
+        return 1.f; // its steps set the overlap, not Density
+    const float len = GetSizeMs() * 0.001f;
+    const float n   = Clampf(len * density_hz_, 1.f, (float)kPoolGrains);
+    // Grains add up exactly when they all read the sample in step: Scan at
+    // the speed they play at, with no Spray. A millisecond apart they don't.
+    const float rate   = direction_ == Direction::Reverse ? -grain_tune_rate_ : grain_tune_rate_;
+    const float spread = len * 1000.f * fabsf(scan_speed_ - rate) + GetSprayMs();
+    return powf(n, 0.5f * (1.f - expf(-spread)));
+}
+
+void GranularEngine::HoldLevel()
+{
+    if(!loading_)
+        grain_volume01_ = base_volume01_ * LevelMakeup();
+}
+
+void GranularEngine::SetSize01(float v01)
+{
+    const float ms = kMinGrainMs * powf(kMaxGrainMs / kMinGrainMs, Clampf(v01, 0.f, 1.f));
+    LoadSize01((ms - kMinGrainMs) / (kMaxGrainMs - kMinGrainMs));
+    ApplyOverlap();
+}
+
+float GranularEngine::GetSize01() const
+{
+    return Clampf(logf(GetSizeMs() / kMinGrainMs) / logf(kMaxGrainMs / kMinGrainMs), 0.f, 1.f);
+}
+
+void GranularEngine::SetDensity01(float v01)
+{
+    overlap_ = kMinOverlap * powf(kMaxOverlap / kMinOverlap, Clampf(v01, 0.f, 1.f));
+    ApplyOverlap();
+}
+
+float GranularEngine::GetDensity01() const
+{
+    return Clampf(logf(overlap_ / kMinOverlap) / logf(kMaxOverlap / kMinOverlap), 0.f, 1.f);
+}
+
+void GranularEngine::SetRandom01(float v01)
+{
+    random01_ = Clampf(v01, 0.f, 1.f);
 }
 
 // Walks Off -> 4Floor -> Tresillo -> OffBeat -> Sparse -> EclSparse ->
@@ -446,6 +504,7 @@ void GranularEngine::CycleRhythm()
 {
     rhythm_index_ = (rhythm_index_ + 1) % kNumRhythmStates;
     RecomputeRhythmPattern();
+    HoldLevel();
 }
 
 // Resolves rhythm_index_ into rhythm_mask_cached_/rhythm_name_cached_ --
@@ -597,9 +656,21 @@ void GranularEngine::SetPosition01(float v01)
     position01_ = Clampf(v01, 0.f, 1.f);
 }
 
+void GranularEngine::SetTapeRatio(float ratio)
+{
+    const float change = ratio / tape_ratio_;
+    tape_ratio_        = ratio;
+    for(int i = 0; i < kPoolGrains; i++)
+    {
+        grains_[i].read_inc *= change;
+        release_grains_[i].read_inc *= change;
+    }
+}
+
 void GranularEngine::SetSpray01(float v01)
 {
     spray01_ = Clampf(v01, 0.f, 1.f);
+    HoldLevel();
 }
 
 void GranularEngine::SetScan01(float v01)
@@ -612,12 +683,13 @@ void GranularEngine::SetScan01(float v01)
     float off       = scan01_ - 0.5f;
     float mag       = fabsf(off) - kScanDeadZone;
     if(mag <= 0.f)
-    {
         scan_speed_ = 0.f;
-        return;
+    else
+    {
+        float t     = mag / (0.5f - kScanDeadZone);
+        scan_speed_ = (off < 0.f ? -1.f : 1.f) * t * t * kMaxScanSpeed;
     }
-    float t     = mag / (0.5f - kScanDeadZone);
-    scan_speed_ = (off < 0.f ? -1.f : 1.f) * t * t * kMaxScanSpeed;
+    HoldLevel();
 }
 
 const char* GranularEngine::GetScanModeName() const
@@ -652,7 +724,7 @@ void GranularEngine::AdvancePointer(Voice& vc, float lo, float hi)
     if(scan_speed_ == 0.f)
         return;
     float base = position01_ * (float)src_len_;
-    float p    = base + vc.offset + scan_speed_ * vc.scan_sign;
+    float p    = base + vc.offset + scan_speed_ * tape_ratio_ * vc.scan_sign;
     float span = hi - lo;
     if(span < 1.f)
         p = lo;
@@ -678,6 +750,7 @@ void GranularEngine::SetGrainTuneSemitones01(float v01)
     v01                    = Clampf(v01, 0.f, 1.f);
     grain_tune_semitones_  = (int)(v01 * 48.f + 0.5f) - 24; // -24..+24
     grain_tune_rate_       = powf(2.f, (float)grain_tune_semitones_ / 12.f);
+    HoldLevel();
 }
 
 float GranularEngine::GetGrainTuneSemitones01() const
@@ -702,6 +775,7 @@ void GranularEngine::SetDirection01(float v01)
     if(mode > 2)
         mode = 2;
     direction_ = (Direction)mode;
+    HoldLevel();
 }
 
 float GranularEngine::GetDirection01() const
@@ -1185,6 +1259,7 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
     if(loop_hi > (float)src_len_ - 1.f)
         loop_hi = (float)src_len_ - 1.f;
     const float spray_samples = GetSprayMs() * 0.001f * sample_rate_;
+    const float random        = rhythm_index_ == 0 ? random01_ : 0.f;
 
     for(size_t base = 0; base < size; base += kRenderChunk)
     {
@@ -1236,10 +1311,12 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
                         float note_mult = grain_follows_note_ ? vc.note_rate : 1.f;
                         RenderPoolSpan(done, j);
                         done = j;
-                        TriggerGrain(v, (int)j, pos, grain_tune_rate_ * note_mult * ResolveDirectionSign(),
+                        TriggerGrain(v, (int)j, pos, grain_tune_rate_ * tape_ratio_ * note_mult * ResolveDirectionSign(),
                                      vc.note_gain);
                     }
-                    vc.countdown += spawn_interval;
+                    vc.countdown += random > 0.f
+                                        ? spawn_interval * (1.f + random * (2.f * Random01() - 1.f))
+                                        : spawn_interval;
                 }
             }
             RenderPoolSpan(done, n);
@@ -1320,18 +1397,20 @@ void GranularEngine::Process(size_t size, float* out_l, float* out_r, float* rev
 
 void GranularEngine::ApplyPreset(const GranularPresetData& p)
 {
-    SetSize01(p.size01);
+    loading_ = true;
+    LoadSize01(p.size01);
     SetPosition01(p.position01);
     SetLoopStart01(p.scan_start01);
     SetLoopEnd01(p.scan_end01);
     SetGrainTuneSemitones01(p.grain_tune01);
     SetGrainFollowsNote(p.grain_follows_note);
     SetDirection01(p.direction01);
-    SetGrainVolume01(p.grain_volume01);
+    grain_volume01_ = p.grain_volume01;
 
     if(p.density01 >= 0.f)
     {
-        SetDensity01(p.density01);
+        LoadDensity01(p.density01);
+        SetRandom01(p.jitter01);
         SetSpray01(p.spray01 >= 0.f ? p.spray01 : 0.f);
         SetScan01(p.scan_speed01 >= 0.f ? p.scan_speed01 : 0.5f);
         scan_mode_ = p.scan_mode >= 0 ? (ScanMode)(p.scan_mode % 3) : ScanMode::Loop;
@@ -1352,13 +1431,14 @@ void GranularEngine::ApplyPreset(const GranularPresetData& p)
         float hop  = (fill >= 1.f ? len / fill : len) * (1.f + gap * 6.f);
         float hz   = hop > 1.f ? sample_rate_ / hop : kMaxDensityHz;
         hz         = Clampf(hz, kMinDensityHz, kMaxDensityHz);
-        SetDensity01(logf(hz / kMinDensityHz) / logf(kMaxDensityHz / kMinDensityHz));
+        SetRandom01(0.f);
+        LoadDensity01(logf(hz / kMinDensityHz) / logf(kMaxDensityHz / kMinDensityHz));
         // Old Jitter: up to one grain length either side.
         float spray_ms = p.jitter01 * (len / sample_rate_) * 1000.f;
         SetSpray01(sqrtf(Clampf(spray_ms / kMaxSprayMs, 0.f, 1.f)));
         if(moved)
         {
-            SetGrainVolume01(p.scan_volume01);
+            grain_volume01_ = p.scan_volume01;
             SetPosition01(p.scan_start01);
             direction_ = (Direction)(p.scan_direction % 3);
             scan_mode_ = p.scan_bounce ? ScanMode::PingPong : ScanMode::Loop;
@@ -1398,6 +1478,8 @@ void GranularEngine::ApplyPreset(const GranularPresetData& p)
         SetGain01(p.gain01);
     if(p.delay_send01 >= 0.f)
         SetDelaySend01(p.delay_send01);
+    loading_       = false;
+    base_volume01_ = grain_volume01_ / LevelMakeup();
 }
 
 void GranularEngine::ResolveLegacyScan()
@@ -1410,7 +1492,10 @@ void GranularEngine::ResolveLegacyScan()
                        kMaxScanSpeed);
     float t   = sqrtf(fabsf(x) / kMaxScanSpeed);
     float v01 = 0.5f + (x < 0.f ? -1.f : 1.f) * (kScanDeadZone + t * (0.5f - kScanDeadZone));
+    const float volume = grain_volume01_; // part of the load: as saved
     SetScan01(v01); // also clears legacy_scan_pending_
+    grain_volume01_ = volume;
+    base_volume01_  = volume / LevelMakeup();
 }
 
 GranularEngine::GranularPresetData GranularEngine::CapturePreset() const
@@ -1439,6 +1524,7 @@ GranularEngine::GranularPresetData GranularEngine::CapturePreset() const
     p.gain01              = gain01_;
     p.delay_send01        = delay_send01_;
     p.density01           = density01_;
+    p.jitter01            = random01_;
     p.spray01             = spray01_;
     p.scan_speed01        = scan01_;
     p.scan_mode           = (int32_t)scan_mode_;

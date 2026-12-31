@@ -470,6 +470,7 @@ void Ui::CcAreaName(char* out, size_t n) const
         case Screen::Arp: snprintf(out, n, "Arp"); break;
         case Screen::Duck: snprintf(out, n, "Duck"); break;
         case Screen::LiveFx: snprintf(out, n, "LFX"); break;
+        case Screen::Speed:
         case Screen::Global: snprintf(out, n, "Glb"); break;
         default: snprintf(out, n, "Home"); break;
     }

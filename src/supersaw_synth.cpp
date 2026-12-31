@@ -1170,7 +1170,7 @@ void SupersawSynth::Process(size_t size, float* out_l, float* out_r, float* reve
                     v.glide_step = 0.f;
                 }
             }
-            SetVoiceIncrements(v, v.pitch + pitch_bend_ + lfo * lfo_pitch_semis * fade);
+            SetVoiceIncrements(v, v.pitch + pitch_bend_ + tape_semis_ + lfo * lfo_pitch_semis * fade);
             const uint32_t* inc = v.inc;
             const float*    inv = v.inv_inc;
             const float hpc = v.hp_coef;

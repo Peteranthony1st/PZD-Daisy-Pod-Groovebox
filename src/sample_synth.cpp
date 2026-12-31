@@ -339,7 +339,10 @@ void SampleSynth::SetPitchBend14bit(uint16_t raw14)
     int32_t raw = (int32_t)raw14 - 8192;
     float   v   = (float)raw / 8192.f;
     pitch_bend01_    = v < -1.f ? -1.f : (v > 1.f ? 1.f : v);
-    pitch_bend_rate_ = powf(2.f, (pitch_bend01_ * kPitchBendSemitones) / 12.f);
+    __disable_irq(); // SetTapeRatio() comes from the audio
+    bend_only_       = powf(2.f, (pitch_bend01_ * kPitchBendSemitones) / 12.f);
+    pitch_bend_rate_ = bend_only_ * tape_ratio_;
+    __enable_irq();
 }
 
 void SampleSynth::SetModWheel01(float v01)

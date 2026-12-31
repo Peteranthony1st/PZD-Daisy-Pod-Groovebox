@@ -84,8 +84,8 @@ int TempoClock::MaxBarsForBpm(float bpm)
 {
     // bars * kBeatsPerBar * (60/bpm) <= kMaxLoopSeconds
     // <=> bars <= kMaxLoopSeconds * bpm / (60 * kBeatsPerBar)
-    // 60 * kBeatsPerBar == 240, and kMaxLoopSeconds/240 == 1/12.5, so this
-    // is exactly "one more bar every 12.5 BPM" -- see the header's own
+    // 60 * kBeatsPerBar == 240, and kMaxLoopSeconds/240 == 1/6.25, so this
+    // is exactly "one more bar every 6.25 BPM" -- see the header's own
     // comment for why that's the real boundary, not a rounded one.
     int max_bars = (int)(kMaxLoopSeconds * bpm / (60.f * (float)kBeatsPerBar));
     return max_bars > 16 ? 16 : (max_bars < 1 ? 1 : max_bars);
@@ -261,6 +261,33 @@ TempoClock::TempoTick TempoClock::Process(float speed)
     }
 
     return tick;
+}
+
+bool TempoClock::StepBack(float speed)
+{
+    if(bpm_ != phase_bpm_)
+        Retime();
+    phase_samples_ -= (double)speed;
+    if(phase_samples_ >= 0.0)
+        return false;
+    phase_samples_ += (double)phase_spb_;
+    // Back over the start of the beat sounding, which the raw counters are
+    // one ahead of (see ResetPhase()): Process()'s own steps undone.
+    bool loop = false;
+    if(beat_in_bar_ == 1 % kBeatsPerBar)
+    {
+        loop         = bar_in_loop_ == 1 % bars_;
+        bar_in_loop_ = (bar_in_loop_ + bars_ - 1) % bars_;
+    }
+    beat_in_bar_ = (beat_in_bar_ + kBeatsPerBar - 1) % kBeatsPerBar;
+    return loop;
+}
+
+void TempoClock::Nudge(double samples)
+{
+    const double p = phase_samples_ + samples;
+    if(p >= 0.0 && p < (double)phase_spb_)
+        phase_samples_ = p;
 }
 
 DSY_ITCM_TEXT

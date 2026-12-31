@@ -30,6 +30,8 @@ extern const uint8_t kGlobalIconSmpvo[kGlobalIconBytes];    // one-octave keyboa
 extern const uint8_t kGlobalIconSmpdr[kGlobalIconBytes];    // 4x2 drum pads
 extern const uint8_t kGlobalIconDuck[kGlobalIconBytes];     // three pumps, kicks underneath
 extern const uint8_t kGlobalIconLiveFx[kGlobalIconBytes];   // "FX" on a key
+constexpr int kSpeedIconH = 26; // taller than the rest
+extern const uint8_t kGlobalIconSpeed[kGlobalIconW / 8 * kSpeedIconH]; // a record and its arm
 extern const uint8_t kGlobalIconExport[kGlobalIconBytes];   // waveform into an SD card
 
 // Full-screen power-on splash: PZD logo with GROOVEBOX underneath.

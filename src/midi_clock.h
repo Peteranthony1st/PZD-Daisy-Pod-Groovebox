@@ -146,7 +146,7 @@ class ClockFollow
         double   own_beats;  // where it is in the loop, in beats
         int      loop_beats; // the loop's length in beats
         bool     tempo_free; // the tempo may follow (no audio held or recording)
-        bool     trim_ok;    // speed is the normal 1x (no vari-speed, scrub or freeze)
+        bool     trim_ok;    // speed is the normal 1x (no vari-speed or tape reel)
     };
 
     struct Out

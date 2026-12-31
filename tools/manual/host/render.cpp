@@ -58,12 +58,12 @@ float g_peak[kNumStages];
 volatile uint32_t g_seq_tick = 0, g_seq_loop_ticks = 0, g_seq_record_starts = 0;
 volatile bool     g_seq_running = false;
 
-constexpr size_t kBuffSize = 921600, kNumLayers = 4;
+constexpr size_t kBuffSize = 1843200, kNumLayers = 4;
 constexpr size_t kGranularCaptureSamples = 480000, kSampleSynthArenaSamples = 1600000,
                  kSampleSynthCaptureSamples = 288000, kScope = 1024;
 
-static float   buffer_l[kNumLayers][kBuffSize], buffer_r[kNumLayers][kBuffSize];
-static float   g_undo_backup_l[kBuffSize], g_undo_backup_r[kBuffSize];
+alignas(32) static int16_t buffer_l[kNumLayers][kBuffSize], buffer_r[kNumLayers][kBuffSize];
+alignas(32) static int16_t g_undo_backup_l[kBuffSize], g_undo_backup_r[kBuffSize];
 static int     g_undo_owner_layer = -1;
 static size_t  g_undo_backup_len  = 0;
 static int16_t g_granular_shadow[kGranularCaptureSamples * 2];
@@ -137,9 +137,9 @@ static void Init()
     ui.SetSupersaw(&supersaw);
     ui.SetSequencer(&sequencer);
     ui.SetArpeggiator(&g_arp);
-    g_live_export.seg[0]     = reinterpret_cast<int16_t*>(g_undo_backup_l);
-    g_live_export.seg[1]     = reinterpret_cast<int16_t*>(g_undo_backup_r);
-    g_live_export.seg_frames = kBuffSize;
+    g_live_export.seg[0]     = g_undo_backup_l;
+    g_live_export.seg[1]     = g_undo_backup_r;
+    g_live_export.seg_frames = kBuffSize / 2;
     ui.SetLiveExport(&g_live_export);
     g_live_fx.Init(g_lfx_ring[0], g_lfx_ring[1], 1u << 12);
     ui.SetLiveFx(&g_live_fx);
@@ -162,9 +162,15 @@ static Switch& Control(const std::string& c)
     return c == "b1" ? hw.button1 : c == "b2" ? hw.button2 : hw.encoder.sw;
 }
 
+// The Pod's debounce has Pressed() false from the first open reading, but
+// reports the release only ~7 ms on, after seven more: passes in between see
+// neither. (false: a slow pass, which finds both at once.)
+static bool release_late = true;
 static void Release(const std::string& c, float held_ms)
 {
     Control(c).pressed = false;
+    if(release_late)
+        Step();
     UiControlEvents ev;
     if(c == "b1")
     {

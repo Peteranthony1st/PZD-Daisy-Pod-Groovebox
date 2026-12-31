@@ -66,9 +66,10 @@ shows every setting and the MIDI tracks' grids on a big screen, live.
 ## Engines
 
 - **Looper** — 4 independent stereo layers sharing one tempo-locked loop
-  length (the first layer recorded sets it for the rest). Record,
+  length, up to 38 seconds (the first layer recorded sets it for the
+  rest). Record,
   overdub, undo, per-layer filter/character effect/reverb send, and
-  project-wide vari-speed with Scrub/Freeze transport modes.
+  a tape-style speed control and reel for the whole song.
   *Polyphony: n/a — 4 loop layers playing together.*
 
   <img alt="Global:Looper page" src="images/global-looper.png" />
@@ -510,8 +511,8 @@ one shared Dattorro-topology plate reverb (Size/Tone/Diffusion pages),
 one shared stereo delay (free time or tempo-synced note values,
 Ping-Pong, Tone that darkens each repeat, and a Dly-Rev send that puts
 the echoes into the reverb), Bypass (live monitoring) with its own
-reverb and delay sends, and project-wide vari-speed with Scrub/Freeze
-transport modes. Delay settings are saved in performances and startup
+reverb and delay sends, and a tape-style speed control and reel for the
+whole song. Delay settings are saved in performances and startup
 defaults. `Global:Tempo` shows the BPM large, beside a metronome whose arm
 swings on each beat while the click is on (ON/OFF underneath), with a pad
 per beat and a pad per bar of the loop (the current one filled, bars you
@@ -1067,7 +1068,7 @@ capture in progress.
 | Global: Sends | Pick a channel | Its Reverb or Delay send | Knob 2 → Reverb | Knob 2 → Delay |
 | Global: Duck | — | — | Toggle the sidechain on/off | — (push encoder to enter its pages) |
 | Global: Tempo | BPM (50–240; the sender's while following MIDI clock) | Bars (1–16; audio fits fewer at a slow BPM) | Toggle metronome | Tap = Clock Int/Ext (saved immediately), Hold 800ms = Save as startup default |
-| Global: Speed | Vari-speed | — | Cycle Normal/Scrub/Freeze | Reset to 1.0x |
+| Global: Speed (click to open; encoder scrubs) | Speed and pitch of the whole song, -12 to +12 semitones | — | Grab the tape / let go; hold = rewind | Reset to 0; hold = fast forward |
 | Global: Filter | Cutoff | Resonance | Cycle filter mode | — |
 | Global: Reverb | Size (= Decay) | — | — | — |
 | Global: RevTone | PreDelay / DecayDiffusion | PreFilter / Damping | Knobs → PreDelay+PreFilter | Knobs → DecayDiffusion+Damping |
@@ -1349,10 +1350,10 @@ it on from `Global:SSaw`.
 
 | Page | Knob 1 | Knob 2 | Button 1 | Button 2 |
 |---|---|---|---|---|
-| Grain | Grain Size (1-1000 ms) | Density (0.5-500 grains/s) | — | — |
+| Grain | Grain Size (1-1000 ms) | Density (0.1-32 grains at once) | — | — |
 | Position | Position | Spray (±0-2000 ms) | — | — |
 | Scan | Scan (−2× ◀ Hold ▶ +2×) | — | Mode: Loop / One shot / Ping pong | Direction: Forward / Reverse / Random |
-| Rhythm | — | — | Cycle Rhythm pattern | Cycle Speed (Slow/Medium/Fast/Sync) |
+| Rhythm | Random (Rhythm Off) | — | Cycle Rhythm pattern | Cycle Speed (Slow/Medium/Fast/Sync) |
 | Loop | Loop Start | Loop End | — | — |
 | Pitch | Pitch (±24 semitones) | — | Keymap On/Off | Mono / Poly |
 | ADSR | Attack / Sustain | Decay / Release | Knobs → Attack+Decay | Knobs → Sustain+Release |
@@ -1360,7 +1361,7 @@ it on from `Global:SSaw`.
 | Mix | Output level / Gain (0 to +12 dB into the limiter) | Pan | Knobs → Level+Pan | Knobs → Gain |
 | GR-FX | Reverb send / Delay send | Shared reverb size / delay time | Reverb | Delay |
 | MIDI | MIDI channel (Omni, 1-16) | — | — | — |
-| Capture | — | — | Cycle source (Direct/Layer/Import) | Hold = record or capture |
+| Capture | — | — | Cycle source (Direct/Layer/Import) | Tap = count in and record / stop (Direct), Hold = capture or import |
 | Trim | Trim start | Trim end | Play trimmed section | Hold 800ms = save capture (Preset → Captured n) |
 | Preset | Scroll Starter/Captured n folders | Scroll sounds in a folder | Back | Open / Load (tap, stays in folder) |
 | User | Saving: Overwrite/Save New | Scroll New + your saves | Save / Back | Load (tap) / Hold 800ms = confirm Save |
@@ -1378,10 +1379,12 @@ How it plays, in GR-1 terms:
 - **Spray** scatters each grain's start around the pointer.
   **Direction** is which way each grain plays its own slice,
   separate from which way Scan moves the pointer.
-- **Grain Size** and **Density** set how long each grain is and how
-  many start per second. A note can have at most 32 grains sounding
-  (fewer each in a chord), so very long grains at high Density thin
-  out and get quieter: roughly, keep Size (s) × Density under 32.
+- **Grain Size** sets how long each grain is, and **Density** how many
+  overlap: under 1 leaves gaps, 4 or more makes a smooth cloud. Density
+  holds as Size changes, and RATE on the Grain page shows the grains per
+  second (0.5 to 500). The notes of a chord share 32 grains.
+- **Random** (Rhythm page) spaces the grains unevenly, from 0% (steady)
+  to 100%.
 - Up to **4 notes** at once (Pitch page B2 toggles Mono). **Keymap**
   on plays each grain at the note's pitch; off, every note plays at
   Pitch alone. A 5th note takes over the oldest voice, its grains
@@ -1412,7 +1415,7 @@ SMPVO-only:
 
 | Page | Knob 1 | Knob 2 | Button 1 | Button 2 |
 |---|---|---|---|---|
-| Capture | — | — | Cycle source (Direct/Layer/Import) | Hold = record or capture |
+| Capture | — | — | Cycle source (Direct/Layer/Import) | Tap = count in and record / stop (Direct), Hold = capture or import |
 | Trim | Trim start | Trim end | Play trimmed section | Hold 800ms = save as Sound |
 | Tune | Cap Tune (±24 semitones) | Imp Tune (±24 semitones) | Mono/Poly-Cap | Mono/Poly-Imp |
 
@@ -1504,14 +1507,10 @@ changes that move `libDaisy` or `DaisySP` to a new commit, run
 ## Thanks
 
 - [**kooliha's Ouroboros Loop Station**](https://github.com/kooliha/Ouroboros_Loop_Station)
-  — this project's original concept and file organization came from
-  that design, a DIY 5-track stereo loop station for the Daisy Seed
-  (the name has since diverged, grown well past a pure loop station).
-  This firmware follows its per-layer loop-buffer struct as a direct
-  structural template, then rewrites everything else — no direct
-  hardware coupling in the DSP layer, plus filter/effects/reverb,
-  the OLED menu, and SD save/load, none of which exist in the original.
-  See [DESIGN.md](DESIGN.md) for the specifics.
+  — the DIY 5-track looper for the Daisy Seed that this project grew
+  from. The groovebox is now its own design, but the idea of a
+  multi-track looper on the Daisy started there, and the audio tracks
+  still carry traces of its layout.
 - **[Robey Pointer](http://robey.lag.net/2010/01/23/tiny-monospace-font.html)**,
   for the tiny "Tom Thumb" font used throughout the OLED UI — a
   readability-tuned version of the original 3x5 font by Brian J.

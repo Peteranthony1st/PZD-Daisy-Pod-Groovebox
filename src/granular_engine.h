@@ -104,14 +104,24 @@ class GranularEngine
         return grain_limit_ < kPoolGrains;
     }
 
-    // --- Grain Size / Density (GR-1 names). Density is grains per
-    // second per voice, 0.5 to 500 Hz on an exponential knob. ----------
+    // --- Grain Size / Density. Size's knob is exponential, 1 to 1000 ms.
+    // Density is how many grains overlap, 0.1 to 32 (below 1: gaps), so it
+    // holds as Size is turned; the rate that takes stays within 0.5 to
+    // 500 a second. Presets keep the size and rate, on their own scales
+    // (size01_, density01_), so these knobs never change a saved sound. --
     void  SetSize01(float v01);
-    float GetSize01() const { return size01_; }
-    float GetSizeMs() const { return size01_ * (kMaxGrainMs - kMinGrainMs) + kMinGrainMs; }
+    float GetSize01() const;
     void  SetDensity01(float v01);
-    float GetDensity01() const { return density01_; }
+    float GetDensity01() const;
+    float GetOverlap() const { return overlap_; }
+    float GetSizeMs() const { return size01_ * (kMaxGrainMs - kMinGrainMs) + kMinGrainMs; }
     float GetDensityHz() const { return density_hz_; }
+
+    // --- Random -- each grain's wait is up to this much shorter or longer
+    // (1 = anything from none to double), the rate the same on average.
+    // Off: evenly spaced. No effect on a Rhythm's steps.
+    void  SetRandom01(float v01);
+    float GetRandom01() const { return random01_; }
 
     // --- Rhythm -- gates WHICH of a voice's already-scheduled hops
     // actually spawn a grain, rather than changing the timing itself --
@@ -158,6 +168,11 @@ class GranularEngine
     // without changing pitch. Every note starts its pointer at Position.
     void  SetScan01(float v01);
     float GetScan01() const { return scan01_; }
+
+    // Global Speed as a tape's: everything's pitch by this ratio (1 =
+    // normal), on top of the wheel. From the audio callback.
+    // Grains and pointers both: the ones sounding too.
+    void SetTapeRatio(float ratio);
     float GetScanSpeed() const { return scan_speed_; } // signed, in x
     // What the pointer does at the Loop edges.
     enum class ScanMode
@@ -196,7 +211,11 @@ class GranularEngine
     };
     void        SetDirection01(float v01); // quantized to the 3 states above
     float       GetDirection01() const;
-    void        CycleDirection() { direction_ = (Direction)(((int)direction_ + 1) % 3); }
+    void        CycleDirection()
+    {
+        direction_ = (Direction)(((int)direction_ + 1) % 3);
+        HoldLevel();
+    }
     Direction   GetDirection() const { return direction_; }
     const char* GetDirectionName() const;
 
@@ -229,8 +248,14 @@ class GranularEngine
     // two-cloud engine (its Grain volume) so older presets keep their
     // loudness. Not on a page any more: Mix has Level/Pan/Gain like
     // every other engine.
-    void  SetGrainVolume01(float v01) { grain_volume01_ = v01; }
+    // Follows Density so the loudness holds (see HoldLevel()).
     float GetGrainVolume01() const { return grain_volume01_; }
+    // The level "New" starts at, whatever its Density.
+    void  ResetLevel()
+    {
+        base_volume01_ = kBaseVolume01;
+        HoldLevel();
+    }
 
     // --- Overall output level -- applied AFTER the Grain/Scan mix above,
     // a separate control from it (this is "how loud is Grains in the
@@ -371,7 +396,7 @@ class GranularEngine
         float   scan_volume01     = 0.80f;
         int32_t rhythm_index      = 0; // 0 = Off, see CycleRhythm()
         int32_t grain_speed       = (int32_t)GrainSpeed::Slow;
-        float   jitter01          = 0.f; // 0 = off, see SetJitter01()
+        float   jitter01          = 0.f; // Random (see SetRandom01()); before v12, the old Jitter
         bool    scan_bounce       = true; // matches the class's own default
         // Trailing field, added after Delay Send/Pan/Output Level had
         // already established "session-level, not saved" for this whole
@@ -403,7 +428,7 @@ class GranularEngine
         int32_t midi_channel      = -2;
         // Added in preset file v12 with the one-cloud, 4-voice engine.
         // Fields above that it no longer uses (fill/gap, the Scan layer's
-        // fill/gap/volume/direction, jitter, scan01's old meaning) stay so
+        // fill/gap/volume/direction, scan01's old meaning) stay so
         // older files still load: density01 < 0 means "older preset", and
         // ApplyPreset() converts them as closely as one cloud can.
         float   density01         = -1.f;
@@ -509,9 +534,18 @@ class GranularEngine
     // The most grains started: all of them, unless the CPU ran short.
     int   grain_limit_ = kPoolGrains;
 
+    // As presets store them: Size linear in ms, Density's rate exponential.
+    // The knobs set these through SetSize01()/SetDensity01().
+    void  LoadSize01(float v01);
+    void  LoadDensity01(float v01);
+    void  ApplyOverlap(); // the rate for overlap_ at this Size
     float size01_     = 0.4f;
     float density01_  = 0.5f;
-    float density_hz_ = 15.8f; // cached by SetDensity01()
+    float density_hz_ = 15.8f; // cached by LoadDensity01()
+    float overlap_    = 6.3f;  // Density: Size x rate, held as Size changes
+    float random01_   = 0.f;
+    static constexpr float kMinOverlap     = 0.1f;
+    static constexpr float kMaxOverlap     = 32.f; // kPoolGrains
     static constexpr float kMinGrainMs     = 1.f;
     static constexpr float kMaxGrainMs     = 1000.f;
     static constexpr float kMinDensityHz   = 0.5f;
@@ -557,7 +591,18 @@ class GranularEngine
     float        filter_cutoff01_ = 1.f;
     float        filter_res01_    = 0.f;
 
-    float grain_volume01_  = 0.60f;
+    // Process() divides by the grains overlapping, right when they add up
+    // exactly. They seldom do, and then n of them are only sqrt(n) as loud
+    // as one: grain_volume01_ is base_volume01_ with that made up. A loaded
+    // sound's base is worked back from its own volume, so it plays at the
+    // loudness it was saved with.
+    static constexpr float kBaseVolume01 = 0.60f;
+    float LevelMakeup() const;
+    void  HoldLevel();
+    float grain_volume01_  = kBaseVolume01;
+    float base_volume01_   = kBaseVolume01;
+    float tape_ratio_      = 1.f;
+    bool  loading_         = false; // ApplyPreset() under way: HoldLevel() waits
     float output_level01_  = 0.70f;
     float output_level_    = 1.f; // powf(output_level01_, 2.5f)*12, cached by the setter
     float gain01_          = 0.f;

@@ -222,7 +222,22 @@ void EnsembleSynth::SetPitchBend14bit(uint16_t raw14)
     // Same +-2 semitone range DexedSynth::SetPitchBend14bit() uses, for
     // consistency across engines.
     float bend01      = ((float)raw14 - 8192.f) / 8192.f; // -1..1
-    pitch_bend_ratio_ = powf(2.f, (bend01 * 2.f) / 12.f);
+    __disable_irq(); // SetTapeRatio() comes from the audio
+    bend_only_        = powf(2.f, (bend01 * 2.f) / 12.f);
+    pitch_bend_ratio_ = bend_only_ * tape_ratio_;
+    __enable_irq();
+    Retune();
+}
+
+void EnsembleSynth::SetTapeRatio(float ratio)
+{
+    tape_ratio_       = ratio;
+    pitch_bend_ratio_ = bend_only_ * tape_ratio_;
+    Retune();
+}
+
+void EnsembleSynth::Retune()
+{
     // Every voice still sounding bends, release tails included, as on
     // any synth -- not only the held keys.
     for(int i = 0; i < kMaxVoices; i++)

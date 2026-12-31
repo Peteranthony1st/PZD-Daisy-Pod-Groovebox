@@ -555,7 +555,8 @@ constexpr int32_t kOldEffectDrive = 1, kOldEffectTremolo = 4;
 // Still version-gated going forward -- anything older than 11 is still a
 // hard, clean reject, same as always; reviving those is explicitly out
 // of scope (see the reverb implementation plan).
-constexpr uint32_t kFileVersion      = 17; // 16 -> 17: the layers' Drive + Tremolo
+constexpr uint32_t kFileVersion      = 18; // 17 -> 18: the layers' audio is 16-bit (LooperLayer::ToSample())
+constexpr uint32_t kFileVersionV17   = 17; // 16 -> 17: the layers' Drive + Tremolo
 constexpr uint32_t kFileVersionV16   = 16;
 constexpr uint32_t kFileVersionV15   = 15;
 constexpr uint32_t kFileVersionV14   = 14;
@@ -597,6 +598,45 @@ static_assert(offsetof(FileHeader, delay_time01) == kFileHeaderV15Size,
               "v16 delay block must start right after the v15 header");
 static_assert(sizeof(FileHeader) == kFileHeaderV15Size + 7 * 4,
               "v16 delay block must be exactly 7 four-byte fields");
+
+bool ReadLoop16(FIL& file, int16_t* dst, size_t len, FRESULT* fr)
+{
+    UINT       br;
+    const UINT bytes = (UINT)(len * sizeof(int16_t));
+    *fr              = f_read(&file, dst, bytes, &br);
+    return *fr == FR_OK && br == bytes;
+}
+
+// A layer's channel as files before v18 hold it, in floats. Read into the
+// buffer itself and halved in place: each time as many as the room left
+// takes, so all in one read up to half the buffer (19.2 s, the most those
+// versions recorded), and the last few of a longer, older one apart.
+bool ReadLoopFloat(FIL& file, int16_t* dst, size_t len, size_t capacity, FRESULT* fr)
+{
+    static float tail[1024] DSY_SDRAM_BSS;
+    for(size_t done = 0; done < len;)
+    {
+        const size_t room  = (capacity - done) / 2;
+        const bool   whole = room > 1024;
+        size_t       n     = whole ? room : 1024;
+        if(n > len - done)
+            n = len - done;
+        uint8_t*   at    = whole ? (uint8_t*)(dst + done) : (uint8_t*)tail;
+        const UINT bytes = (UINT)(n * sizeof(float));
+        UINT       br;
+        *fr = f_read(&file, at, bytes, &br);
+        if(*fr != FR_OK || br != bytes)
+            return false;
+        for(size_t i = 0; i < n; i++)
+        {
+            float v;
+            memcpy(&v, at + i * sizeof(float), sizeof(v));
+            dst[done + i] = LooperLayer::ToSample(v);
+        }
+        done += n;
+    }
+    return true;
+}
 
 void WriteDelayState(FileHeader& hdr, const DelayState& d)
 {
@@ -1774,10 +1814,10 @@ bool Save(int                slot,
         // loop. See this file's own comment above kChunkSamples for why
         // (chunking here was pure per-call DMA overhead for no benefit
         // beyond progress-bar granularity -- removed after measurement).
-        float* srcs[2] = {layer.GetBufferL(), layer.GetBufferR()};
+        int16_t* srcs[2] = {layer.GetBufferL(), layer.GetBufferR()};
         for(int ch = 0; ok && ch < 2; ch++)
         {
-            UINT bytes = (UINT)(len * sizeof(float));
+            UINT bytes = (UINT)(len * sizeof(int16_t));
             fr = f_write(&file, srcs[ch], bytes, &bw);
             ok = fr == FR_OK && bw == bytes;
             if(!ok)
@@ -1874,7 +1914,8 @@ bool Load(int          slot,
     bool ok = fr == FR_OK && br == (UINT)kFileHeaderV11Size;
     bool version_ok
         = ok && memcmp(hdr.magic, "OURO", 4) == 0
-          && (hdr.version == kFileVersion || hdr.version == kFileVersionV16
+          && (hdr.version == kFileVersion || hdr.version == kFileVersionV17
+              || hdr.version == kFileVersionV16
               || hdr.version == kFileVersionV15
               || hdr.version == kFileVersionV14
               || hdr.version == kFileVersionV13 || hdr.version == kFileVersionV12
@@ -2025,7 +2066,7 @@ bool Load(int          slot,
     {
         static LayerHeader lh; // see the DTCMRAM/DMA comment in Save() above
         lh = LayerHeader{};
-        const UINT lh_size = hdr.version >= kFileVersion ? (UINT)sizeof(lh) : (UINT)kLayerHeaderV16Size;
+        const UINT lh_size = hdr.version >= kFileVersionV17 ? (UINT)sizeof(lh) : (UINT)kLayerHeaderV16Size;
         fr = f_read(&file, &lh, lh_size, &br);
         ok = fr == FR_OK && br == lh_size;
         if(!ok)
@@ -2045,7 +2086,7 @@ bool Load(int          slot,
         layer.SetFilterResonance01(lh.filter_res01);
         // Drive and Tremolo; an older file's one effect carries over if
         // it was one of these two (the rest were removed), else both off.
-        const bool v17 = hdr.version >= kFileVersion;
+        const bool v17 = hdr.version >= kFileVersionV17;
         layer.SetDrive01(v17 || lh.effect == kOldEffectDrive ? lh.effect_param_a01 : 0.f);
         layer.SetDriveTrim01(v17 || lh.effect == kOldEffectDrive ? lh.effect_param_b01 : 0.5f);
         layer.SetTremoloDepth01(v17 ? lh.tremolo_depth01
@@ -2065,12 +2106,12 @@ bool Load(int          slot,
         {
             // One f_read() per channel covering the whole layer -- see
             // Save()'s own comment on why chunking bought nothing here.
-            float* dsts[2] = {layer.GetBufferL(), layer.GetBufferR()};
+            int16_t* dsts[2] = {layer.GetBufferL(), layer.GetBufferR()};
             for(int ch = 0; ok && ch < 2; ch++)
             {
-                UINT bytes = (UINT)(len * sizeof(float));
-                fr = f_read(&file, dsts[ch], bytes, &br);
-                ok = fr == FR_OK && br == bytes;
+                ok = hdr.version >= kFileVersion
+                         ? ReadLoop16(file, dsts[ch], len, &fr)
+                         : ReadLoopFloat(file, dsts[ch], len, layer.GetBufferSize(), &fr);
                 if(!ok)
                 {
                     char step[8];
@@ -7354,7 +7395,7 @@ bool ExportWav(TempoClock&  tempo,
     // exactly where it was after this function returns (success or not
     // -- see the restore at the bottom, which always runs).
     int   n_snap = num_layers < kMaxExportLayers ? num_layers : kMaxExportLayers;
-    static float saved_pos[kMaxExportLayers];
+    static double saved_pos[kMaxExportLayers];
     for(int i = 0; i < n_snap; i++)
         saved_pos[i] = layers[i].GetPlayPosRaw();
 
@@ -8130,7 +8171,8 @@ bool LoadPrefs(float*      out_bpm,
     bool ok = fr == FR_OK && br == (UINT)kFileHeaderV11Size;
     bool version_ok
         = ok && memcmp(hdr.magic, "PREF", 4) == 0
-          && (hdr.version == kFileVersion || hdr.version == kFileVersionV16
+          && (hdr.version == kFileVersion || hdr.version == kFileVersionV17
+              || hdr.version == kFileVersionV16
               || hdr.version == kFileVersionV15
               || hdr.version == kFileVersionV14
               || hdr.version == kFileVersionV13 || hdr.version == kFileVersionV12

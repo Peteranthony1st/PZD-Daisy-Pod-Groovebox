@@ -8,8 +8,6 @@ TOOLS  = os.path.join(REPO, "tools", "usbtest")
 VOLUME = "/Volumes/PZD"
 
 DEMOS = ["Demo Song", "Dexed", "Ensemble and Organ", "Grains", "Samplers", "Sidechain", "Supersaw"]
-LOOPER_SETTING = 490  # Global|Engines|Looper: songs only play with it on
-MASTER_SETTING = 571  # Mixer|MAS|Level, 0-1000000
 
 
 def ms(args):
@@ -27,6 +25,27 @@ def nums(body):
     return [body[i] | body[i + 1] << 7 | body[i + 2] << 14 for i in range(1, len(body) - 2, 3)]
 
 
+def find_setting(path, about):
+    """A setting's number by its engine, page and name: they move as settings are added."""
+    want = ("\0".join(path.split("|")) + "\0").encode()
+    span = [i for i in range(max(0, about - 80), about + 160)]
+    for k in range(0, len(span), 20):
+        out = ms(sum([["03%02X%02X" % (i % 128, i // 128), "w10"] for i in span[k:k + 20]], []) + ["w200"])
+        for r in replies(out, "04"):
+            if want in r:
+                return r[1] | r[2] << 7
+    raise SystemExit("no setting " + path)
+
+
+def __getattr__(name):  # looked up on first import, from the Groovebox itself
+    at = {"LOOPER_SETTING": ("Global|Engines|Looper", 490),  # songs only play with it on
+          "MASTER_SETTING": ("Mixer|MAS|Level", 571)}       # 0-1000000
+    if name not in at:
+        raise AttributeError(name)
+    globals()[name] = find_setting(*at[name])
+    return globals()[name]
+
+
 def v21(v):
     return "%02X%02X%02X" % (v & 127, (v >> 7) & 127, (v >> 14) & 127)
 
@@ -37,9 +56,9 @@ def set_setting(i, v):
 
 def cpu():
     r = replies(ms(["6203", "w300"]), "63")
-    if not r:
+    v = nums(r[0]) if r else []
+    if len(v) < 2: # none, or cut short
         return None, None
-    v = nums(r[0])
     return v[0] / 100, v[1] / 100
 
 

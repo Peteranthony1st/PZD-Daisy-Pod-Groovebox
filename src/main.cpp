@@ -40,8 +40,7 @@
 
 using namespace daisy;
 
-// Same sizing as the original Ouroboros firmware: ~33 seconds per layer
-// at 48kHz, stereo. 4 layers (dropped from the original 5) to keep the
+// 38.4 seconds per layer at 48kHz, stereo, 16-bit. 4 layers (dropped from the original 5) to keep the
 // per-layer SDRAM budget (Phaser per layer, plus one shared ReverbSc bus
 // -- see fx_reverb_shared below) comfortable. Most per-layer effect
 // objects are a few hundred bytes and live in ordinary SRAM via the
@@ -49,13 +48,9 @@ using namespace daisy;
 // (~75KB/~386KB per instance), and are placed in SDRAM alongside these
 // loop buffers.
 //
-// 921,600 (~19.2s @ 48kHz) -- was 1,600,000 (~33.3s). TempoClock's own
-// BPM/Bars ceiling (see tempo_clock.h's kMaxLoopSeconds) now guarantees no
-// new recording can ever exceed 19.2s, so sizing these for the old ~33.3s
-// max was pure headroom nobody could reach any more -- shrinking them
-// frees ~20.7MB of SDRAM project-wide, more than enough to cover the new
-// shared Undo backup buffer below (~7.03MB) with plenty to spare.
-#define kBuffSize 921600
+// 1,843,200 samples: TempoClock's BPM/Bars ceiling (see tempo_clock.h's
+// kMaxLoopSeconds) guarantees no recording can ever exceed 38.4s.
+#define kBuffSize 1843200
 #define kNumLayers 4
 
 DaisyPod hw;
@@ -82,8 +77,9 @@ daisy::PWMHandle led_pwm_tim3;
 using MyDisplay = daisy::OledDisplay<PodOledDriver>; // pod_oled.h: + screen saver commands
 MyDisplay display;
 
-float DSY_SDRAM_BSS buffer_l[kNumLayers][kBuffSize];
-float DSY_SDRAM_BSS buffer_r[kNumLayers][kBuffSize];
+// Aligned for the card's DMA, and Load() reads old saves' floats into them.
+alignas(32) int16_t DSY_SDRAM_BSS buffer_l[kNumLayers][kBuffSize];
+alignas(32) int16_t DSY_SDRAM_BSS buffer_r[kNumLayers][kBuffSize];
 
 // Shared "undo last overdub" backup -- ONE instance, not one per layer
 // (only one layer can be overdubbing at a time), restorable from
@@ -98,8 +94,8 @@ float DSY_SDRAM_BSS buffer_r[kNumLayers][kBuffSize];
 // ceiling existed that happens to be longer than this is grandfathered
 // (still plays fine) but simply won't offer Undo -- checked at the
 // moment the snapshot would be taken, not assumed.
-float DSY_SDRAM_BSS g_undo_backup_l[kBuffSize];
-float DSY_SDRAM_BSS g_undo_backup_r[kBuffSize];
+alignas(32) int16_t DSY_SDRAM_BSS g_undo_backup_l[kBuffSize];
+alignas(32) int16_t DSY_SDRAM_BSS g_undo_backup_r[kBuffSize];
 // -1 = no pending undo. Set by the main loop once a layer's incremental
 // snapshot (see above) finishes; cleared either by a successful Undo or
 // by a different layer's overdub taking the shared backup over first.
@@ -700,11 +696,12 @@ static MidiSequencer::Event DSY_SDRAM_BSS
     g_seq_patterns[MidiSequencer::kTracks * MidiSequencer::kPatterns * MidiSequencer::kMaxEvents];
 
 // Global:Export's Live mode (see live_export.h) -- it records into the
-// undo buffers below, 16-bit stereo, ~19.2s in each.
+// undo buffers above, 16-bit stereo, 19.2s in each.
 LiveExport g_live_export;
 volatile uint32_t g_seq_tick       = 0;
 volatile uint32_t g_seq_loop_ticks = 0;
 volatile bool     g_seq_running    = false;
+static volatile bool g_reel_still = false, g_reel_back = false; // see ReelSpeed()
 volatile uint32_t g_seq_record_starts = 0; // count-ins finished, see Tick()
 // MIDI clock in (see midi_clock.h): fed by the MIDI loop, followed by the
 // audio callback while Global:Tempo's Clock is External.
@@ -951,7 +948,8 @@ static void LiveKeyOff(int e, uint8_t note)
 // on its beat grid), else free-running at the tempo. The clock comes in as
 // read once for the whole interrupt -- the same reading the sequencer got
 // (see ControlTimerCallback()).
-static void ArpTick(uint32_t seq_tick, uint32_t loop_ticks, bool seq_running)
+// back: the tape reel's taking the song backwards; the arps step on with it.
+static void ArpTick(uint32_t seq_tick, uint32_t loop_ticks, bool seq_running, bool back)
 {
     static uint64_t tick         = 0;
     static uint32_t prev         = 0;
@@ -976,8 +974,10 @@ static void ArpTick(uint32_t seq_tick, uint32_t loop_ticks, bool seq_running)
             prev = t;
         }
         uint32_t d = t >= prev ? t - prev : t + loop_ticks - prev;
+        if(back)
+            d = (loop_ticks - d) % loop_ticks;
         if(d > loop_ticks / 2)
-            // A jump back (scrubbing, a load), not time passing: onto the
+            // A jump back (a load), not time passing: onto the
             // loop's grid again from here, still counting forwards.
             tick = (tick / loop_ticks + 1) * loop_ticks + t;
         else
@@ -1012,7 +1012,7 @@ static void ArpTick(uint32_t seq_tick, uint32_t loop_ticks, bool seq_running)
         track_was_playing[t] = playing;
         // Back at the track's top: its arp's pattern starts over too.
         const uint32_t pos = sequencer.GetPosTicks(t);
-        if(seq_running && playing && pos < track_pos[t])
+        if(seq_running && !back && playing && pos < track_pos[t])
             g_arp.TrackLoopStart(t);
         track_pos[t] = pos;
     }
@@ -1452,8 +1452,10 @@ void ControlTimerCallback(void*)
     const bool seq_running = g_seq_running && !restart;
     // Clock out first: a Start goes ahead of the notes on its first beat.
     UsbClockOut(seq_tick, seq_loop, seq_running);
+    const bool reel_still = g_reel_still, reel_back = g_reel_back;
+    sequencer.SetReel(reel_still, reel_back, ui.IsSongPlaying());
     sequencer.Tick(seq_tick, seq_loop, seq_running, g_seq_record_starts);
-    ArpTick(seq_tick, seq_loop, seq_running);
+    ArpTick(seq_tick, seq_loop, seq_running && !reel_still, reel_back);
     GridPreview();
     if(g_audio_suspended)
         g_note_queue.Clear();
@@ -1491,7 +1493,7 @@ static void UsbClockOut(uint32_t tick, uint32_t loop_ticks, bool running)
     else if(running && clocks > 0 && clock != last)
     {
         // Every clock passed since the last tick (the loop wraps). A jump
-        // further than that (a scrub) moves the beat, it doesn't play it.
+        // further than that (a load) moves the beat, it doesn't play it.
         const uint32_t passed = (clock + clocks - last) % clocks;
         last                  = clock;
         if(send && passed <= 2)
@@ -1553,7 +1555,7 @@ __attribute__((noinline)) static float FollowExternal(ClockFollow& follow, float
     }
     if(o.jump)
     {
-        // Every audio track by the same distance, as a scrub moves them.
+        // Every audio track by the same distance.
         const float spb    = 60.f / tempo.GetBpm() * tempo.GetSampleRate();
         const float target = (float)o.jump_beats * spb;
         const float delta  = target - (float)tempo.GetLoopBeats() * spb;
@@ -1561,10 +1563,11 @@ __attribute__((noinline)) static float FollowExternal(ClockFollow& follow, float
         {
             if(!layers[L].HasContent())
                 continue;
-            const float len = (float)layers[L].GetRecordedLength();
-            float pos = o.transport == ClockFollow::kStart ? target : layers[L].GetPlayPosRaw() + delta;
-            pos             = fmodf(pos, len);
-            if(pos < 0.f)
+            const double len = (double)layers[L].GetRecordedLength();
+            double pos = o.transport == ClockFollow::kStart ? (double)target : layers[L].GetPlayPosRaw() + (double)delta;
+            while(pos >= len)
+                pos -= len;
+            while(pos < 0.0)
                 pos += len;
             layers[L].SetPlayPosRaw(pos);
         }
@@ -1590,6 +1593,111 @@ static float FollowMidiClock(float project_speed)
         return 1.f;
     }
     return FollowExternal(follow, project_speed);
+}
+
+// The tape reel (Global:Speed, see tape_reel.h), once per block while it's
+// in use: the block's speed, the loops told of it, and the engines' clock
+// held while the tape's still or going backwards. Out of ITCM, as it's
+// seldom used.
+static TapeReel  g_reel;
+static uint32_t  g_reel_seen = 0; // the encoder's detents taken so far
+static inline bool ReelIdle(TapeReel::Mode mode) { return g_reel.Idle(mode) && ui.GetReelClicks() == g_reel_seen; }
+// Loop starts gone back over while a song plays: they don't count, and
+// nothing changes on them, when they come round again.
+static uint32_t  g_reel_passed_back = 0;
+// Back at 1x from another speed, the loops go back onto whole samples, for a
+// straight copy, and the song's position with them.
+__attribute__((noinline)) static void LoopsToWholeSamples()
+{
+    bool nudged = false;
+    for(int L = 0; L < kNumLayers; L++)
+    {
+        const LayerState st = layers[L].GetState();
+        if(!layers[L].HasContent() || (st != LayerState::Playing && st != LayerState::Paused))
+            continue;
+        const double pos = layers[L].GetPlayPosRaw(), whole = floor(pos + 0.5);
+        layers[L].SetPlayPosRaw(whole >= (double)layers[L].GetRecordedLength() ? 0.0 : whole);
+        if(!nudged)
+            tempo.Nudge(whole - pos);
+        nudged = true;
+    }
+}
+
+// Every engine's pitch as the tape's: at the song's speed, or the reel's
+// (either way; down to very low as it stops).
+__attribute__((noinline)) static void SetTapeRatio(float ratio)
+{
+    granular.SetTapeRatio(ratio);
+    dexed.SetTapeRatio(ratio);
+    dexed_b.SetTapeRatio(ratio);
+    ensemble.SetTapeRatio(ratio);
+    organ.SetTapeRatio(ratio);
+    supersaw.SetTapeRatio(ratio);
+    sample_synth.SetTapeRatio(ratio);
+    sample_drum.SetTapeRatio(ratio);
+    static float was = 1.f; // the song's speed back at 1x
+    if(ratio == 1.f && was != 1.f && !LooperLayer::reel.on)
+        LoopsToWholeSamples();
+    was = ratio;
+}
+
+__attribute__((noinline)) static float ReelPitch(float speed)
+{
+    const float s = fabsf(speed);
+    return s < 0.06f ? 0.06f : s;
+}
+
+// The engines' sound, and what they've sent to the reverb and delay, going
+// as the tape stops: the loops' own does in LooperLayer::ReadReel().
+__attribute__((noinline)) static void ReelFade(float* const* bufs, int n, size_t size)
+{
+    const float g0 = TapeReel::Loudness(LooperLayer::reel.from),
+                dg = (TapeReel::Loudness(LooperLayer::reel.to) - g0) / (float)size;
+    if(g0 == 1.f && dg == 0.f)
+        return;
+    for(int b = 0; b < n; b++)
+        for(size_t i = 0; i < size; i++)
+            bufs[b][i] *= g0 + dg * (float)i;
+}
+
+__attribute__((noinline)) static float ReelSpeed(TapeReel::Mode mode, float play, bool running, size_t size,
+                                                 float sample_rate)
+{
+    const uint32_t turned = ui.GetReelClicks();
+    const int      clicks = (int32_t)(turned - g_reel_seen);
+    g_reel_seen           = turned;
+    if(!running)
+    {
+        g_reel.Reset();
+        LooperLayer::reel.on = false;
+        g_reel_still = g_reel_back = false;
+        return play;
+    }
+    if(g_reel.Begin(mode, play, clicks, size, sample_rate))
+    {
+        LooperLayer::reel.on = false;
+        g_reel_still = g_reel_back = false;
+        if(play == 1.f)
+            LoopsToWholeSamples();
+        return play;
+    }
+    LooperLayer::reel.on   = true;
+    LooperLayer::reel.from = g_reel.From();
+    LooperLayer::reel.to   = g_reel.To();
+    const float speed      = g_reel.Speed();
+    if(fabsf(speed) < 0.02f)
+        g_reel_still = true;
+    else if(fabsf(speed) > 0.05f)
+        g_reel_still = false;
+    g_reel_back = speed < 0.f;
+    return speed;
+}
+
+__attribute__((noinline)) static TempoClock::TempoTick ReelStepBack(float speed)
+{
+    if(tempo.StepBack(-speed) && ui.IsSongPlaying())
+        g_reel_passed_back++;
+    return TempoClock::TempoTick{};
 }
 
 // The codec's DMA buffers sit in a deliberately non-cacheable RAM region
@@ -1706,6 +1814,10 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
 
     if(g_audio_suspended)
     {
+        g_reel.Reset();
+        g_reel_seen          = ui.GetReelClicks();
+        LooperLayer::reel.on = false;
+        g_reel_still = g_reel_back = false;
         if(g_seq_hold) // a performance loading: the clock's stopped
         {
             g_seq_tick    = 0;
@@ -1781,7 +1893,9 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // TempoClock::Process(), LooperLayer::Process(). Read here, before
     // the loops below, since both need it.
     const float vari_speed    = ui.GetProjectSpeed(); // sample_rate already read above
-    const float project_speed = vari_speed * FollowMidiClock(vari_speed);
+    const TapeReel::Mode reel_mode = ui.GetReelMode();
+    const bool           reel_idle = ReelIdle(reel_mode);
+    float project_speed = vari_speed * FollowMidiClock(reel_idle ? vari_speed : 0.f); // (not trimmed meanwhile)
 
     // Skipped along with the loop layers below when Global:Looper is off
     // -- ResetPhase() (called once, right when it's switched off) already
@@ -1792,6 +1906,19 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // A MIDI Stop (Clock External) holds it the same way, without the
     // reset, so a Continue picks up where it stopped.
     bool looper_enabled = ui.IsLooperEnabled() && !g_ext_stopped;
+    if(!reel_idle)
+        project_speed = ReelSpeed(reel_mode, vari_speed, looper_enabled, size, sample_rate);
+    // The engines too, played live or from a track. Not the clock's trim:
+    // a few cents, and it moves all the time.
+    static float tape_ratio = 1.f;
+    const float  engines_at = LooperLayer::reel.on ? ReelPitch(project_speed) : vari_speed;
+    if(engines_at != tape_ratio)
+    {
+        tape_ratio = engines_at;
+        SetTapeRatio(tape_ratio);
+    }
+    if(!ui.IsSongPlaying())
+        g_reel_passed_back = 0;
     static uint8_t  live_wrap[256];
     static uint32_t live_prev_tick = 0;
     static bool     live_was_watching = false;
@@ -1814,12 +1941,20 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
 
         if(looper_enabled)
         {
-            ticks[i] = tempo.Process(project_speed);
+            ticks[i] = project_speed < 0.f ? ReelStepBack(project_speed) : tempo.Process(project_speed);
             click[i] = tempo.RenderClick(ticks[i]);
             if(ticks[i].record_start)
                 g_seq_record_starts = g_seq_record_starts + 1;
             if(ticks[i].loop_start)
-                g_loop_starts = g_loop_starts + 1;
+            {
+                if(g_reel_passed_back > 0)
+                {
+                    g_reel_passed_back--;
+                    ticks[i].loop_start = false;
+                }
+                else
+                    g_loop_starts = g_loop_starts + 1;
+            }
             // A live export starts, and counts its loops, where the loop
             // position wraps back to bar 1.
             if(live_watch)
@@ -1935,7 +2070,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     {
         prof_t = Prof::Now();
         ensemble.SetClock((float)g_seq_tick / (float)MidiSequencer::kPpq, tempo.GetBpm(),
-                          g_seq_running);
+                          g_seq_running && !g_reel_still);
         const bool ducked = DuckGain(Duck::kEns, size);
         float *    rl = reverb_send_l, *rr = reverb_send_r, *dl = delay_send_l, *dr = delay_send_r;
         DuckSends(ducked, size, &rl, &rr, &dl, &dr);
@@ -1999,7 +2134,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     if(ssw_on)
     {
         supersaw.SetClock((float)g_seq_tick / (float)MidiSequencer::kPpq, tempo.GetBpm(),
-                          g_seq_running);
+                          g_seq_running && !g_reel_still);
         prof_t = Prof::Now();
         const bool ducked = DuckGain(Duck::kSsw, size);
         float *    rl = reverb_send_l, *rr = reverb_send_r, *dl = delay_send_l, *dr = delay_send_r;
@@ -2069,6 +2204,13 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
             samp_l[i] += samp_drum_l[i];
             samp_r[i] += samp_drum_r[i];
         }
+
+    if(LooperLayer::reel.on)
+    {
+        float* const bufs[] = {gran_l, gran_r, dexed_l, dexed_r, ensemble_l, ensemble_r, organ_l, organ_r,
+                               ssw_l, ssw_r, samp_l, samp_r, reverb_send_l, reverb_send_r, delay_send_l, delay_send_r};
+        ReelFade(bufs, 16, size);
+    }
 
     // SampleSynth's own Direct Record capture -- same shape as Grains'
     // own g_granular_capturing block below, writing live input plus
@@ -2378,7 +2520,7 @@ void AudioCallback(AudioHandle::InputBuffer  in_hw,
     // Live FX's tempo for this block: g_seq_tick is where the block ends.
     {
         const float bpm = tempo.GetBpm();
-        g_live_fx.BeginBlock(size, sample_rate, bpm, g_seq_running,
+        g_live_fx.BeginBlock(size, sample_rate, bpm, g_seq_running && !g_reel_still && !g_reel_back,
                              (float)g_seq_tick / (float)MidiSequencer::kPpq
                                  - (float)size * bpm / (60.f * sample_rate));
     }
@@ -2901,9 +3043,9 @@ int main(void)
     ui.SetDuckDetector(&g_duck_detector);
     ui.SetLiveFx(&g_live_fx);
     // Each float of an undo buffer holds one 16-bit stereo frame.
-    g_live_export.seg[0]     = reinterpret_cast<int16_t*>(g_undo_backup_l);
-    g_live_export.seg[1]     = reinterpret_cast<int16_t*>(g_undo_backup_r);
-    g_live_export.seg_frames = kBuffSize;
+    g_live_export.seg[0]     = g_undo_backup_l;
+    g_live_export.seg[1]     = g_undo_backup_r;
+    g_live_export.seg_frames = kBuffSize / 2; // L and R interleaved in each
     ui.SetLiveExport(&g_live_export);
     ui.ApplyStartupDefaults(); // no-op if nothing's been saved yet (see PerformanceStore::LoadPrefs())
 

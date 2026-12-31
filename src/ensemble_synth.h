@@ -61,6 +61,9 @@ class EnsembleSynth
     // voice, same as a real synth's pitch wheel affecting new notes
     // struck while it's off-center.
     void SetPitchBend14bit(uint16_t raw14);
+    // Global Speed as a tape's: everything's pitch by this ratio (1 =
+    // normal), on top of the wheel. From the audio callback.
+    void SetTapeRatio(float ratio);
 
     // 0..1, same convention as every other engine's own mod-wheel-style
     // input. Off by default (ModWheelTarget::Off) -- explicitly picked,
@@ -433,7 +436,11 @@ class EnsembleSynth
     uint32_t trigger_seq_ = 0;
 
     // 1.0 = centered/no bend -- see SetPitchBend14bit()'s own comment.
+    // With SetTapeRatio()'s in it.
     float pitch_bend_ratio_ = 1.f;
+    float bend_only_        = 1.f;
+    float tape_ratio_       = 1.f;
+    void  Retune(); // every sounding voice, to pitch_bend_ratio_
 
     ModWheelTarget mod_wheel_target_ = ModWheelTarget::Off;
     float          mod_wheel01_      = 0.f;

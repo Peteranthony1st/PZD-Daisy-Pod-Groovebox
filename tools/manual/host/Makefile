@@ -42,6 +42,29 @@ files: $(FILES_OBJ)
 obj/files.o: files.cpp render.cpp | obj
 	$(CXX) $(FLAGS) -c $< -o $@
 
+# Direct Record's buttons (capture.cpp), on Grains and SMPVO.
+CAPTURE_OBJ = $(filter-out obj/render.o,$(OBJ)) obj/capture.o
+capture: $(CAPTURE_OBJ)
+	$(CXX) $(SAN) -o $@ $(CAPTURE_OBJ)
+obj/capture.o: capture.cpp render.cpp | obj
+	$(CXX) $(FLAGS) -c $< -o $@
+
+# Global Speed's pitch in every engine (tape.cpp).
+TAPE_OBJ = $(filter-out obj/render.o,$(OBJ)) obj/tape.o
+tape: $(TAPE_OBJ)
+	$(CXX) $(SAN) -o $@ $(TAPE_OBJ)
+obj/tape.o: tape.cpp render.cpp | obj
+	$(CXX) $(FLAGS) -c $< -o $@
+
+# The tape reel (reel.cpp), with the audio callback's part out of main.cpp.
+REEL_OBJ = $(filter-out obj/render.o,$(OBJ)) obj/reel.o
+reel: $(REEL_OBJ)
+	$(CXX) $(SAN) -o $@ $(REEL_OBJ)
+obj/reel_glue.inc: $(SRC)/main.cpp | obj
+	sed -n '/^static TapeReel  g_reel;/,/^\/\/ The codec.s DMA/p' $< > $@
+obj/reel.o: reel.cpp render.cpp obj/reel_glue.inc | obj
+	$(CXX) $(FLAGS) -I. -c $< -o $@
+
 # The MIDI audit (midi.cpp): libDaisy's MIDI parser against the spec.
 midi: midi.cpp $(SRC)/libDaisy/src/hid/midi_parser.cpp
 	$(CXX) -std=gnu++17 -O1 -g $(SAN) -w -I$(SRC)/libDaisy/src -o $@ midi.cpp $(SRC)/libDaisy/src/hid/midi_parser.cpp

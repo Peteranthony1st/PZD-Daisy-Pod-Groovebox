@@ -567,6 +567,168 @@ void MidiSequencer::PlayRange(Track& tr, int32_t from_excl, int32_t to_incl)
     }
 }
 
+// Backwards, a note starts at its note off and ends at its note on.
+void MidiSequencer::PlayBack(Track& tr, int32_t from_excl, int32_t to_incl)
+{
+    const int    t   = (int)(&tr - tracks_);
+    const Event* evs = play_events_[t];
+    const int    n   = tr.play_count;
+    int          lo = 0, hi = n;
+    while(lo < hi) // the first past to_incl
+    {
+        const int mid = (lo + hi) / 2;
+        if((int32_t)evs[mid].tick <= to_incl)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for(int i = lo - 1; i >= 0 && (int32_t)evs[i].tick > from_excl; i--)
+    {
+        const Event& ev = evs[i];
+        if(ev.velocity == 0)
+        {
+            // Its note on, for how hard: before it, round the end if need be.
+            uint8_t vel = 0;
+            for(int k = 1; k < n && vel == 0; k++)
+            {
+                const Event& on = evs[(i - k + n) % n];
+                if(on.note == ev.note)
+                    vel = on.velocity ? on.velocity : 64;
+            }
+            if(vel == 0 || tr.sounding[ev.note])
+                continue;
+            tr.sounding[ev.note] = true;
+            note_fn_(t, tr.sounding_engine, ev.note, vel);
+        }
+        else if(tr.sounding[ev.note])
+        {
+            tr.sounding[ev.note] = false;
+            note_fn_(t, tr.sounding_engine, ev.note, 0);
+        }
+    }
+}
+
+void MidiSequencer::Chase(Track& tr, int32_t pos)
+{
+    if(tr.state != State::Playing || pos < 0 || tr.play_count == 0)
+        return;
+    const int    t   = (int)(&tr - tracks_);
+    const Event* evs = play_events_[t];
+    // Every event once, ending with the last one up to pos.
+    uint8_t down[128] = {};
+    int     first     = 0;
+    while(first < tr.play_count && (int32_t)evs[first].tick <= pos)
+        first++;
+    for(int k = 0; k < tr.play_count; k++)
+    {
+        const Event& ev = evs[(first + k) % tr.play_count];
+        down[ev.note & 127] = ev.velocity;
+    }
+    for(int n = 0; n < 128; n++)
+        if(down[n] && !tr.sounding[n])
+        {
+            tr.sounding[n] = true;
+            note_fn_(t, tr.sounding_engine, (uint8_t)n, down[n]);
+        }
+}
+
+// A chain taken back past its step's start: to the step it's now in.
+// Returns the track's length there.
+uint32_t MidiSequencer::ChainBack(int t, uint32_t len, uint32_t loop_ticks)
+{
+    Track& tr = tracks_[t];
+    for(int guard = 0; (int32_t)(clock_ - tr.step_start) < 0 && guard < 64; guard++)
+    {
+        tr.chain_pos = (uint8_t)((tr.chain_pos + tr.chain_len - 1) % tr.chain_len);
+        const int p  = tr.chain[tr.chain_pos];
+        if(p != tr.pattern)
+        {
+            SwitchPattern(t, p);
+            len      = TrackTicks(tr, loop_ticks);
+            tr.ticks = len;
+        }
+        tr.step_start -= len;
+    }
+    return len;
+}
+
+// Tick() with the reel still or going backwards: the song's place kept,
+// through loops and chain steps, and the notes gone back over played.
+void MidiSequencer::ReelTick(uint32_t loop_tick, uint32_t loop_ticks)
+{
+    const bool started = was_still_ && !still_;
+    if(still_ && !was_still_)
+        for(int t = 0; t < kTracks; t++)
+            ReleaseAll(tracks_[t]);
+    was_still_ = still_;
+    // The shorter way round, either way.
+    int32_t d = (int32_t)loop_tick - (int32_t)prev_loop_tick_;
+    if(d > (int32_t)(loop_ticks / 2))
+    {
+        d -= (int32_t)loop_ticks;
+        passed_back_ += song_;
+        // Any track's length in loops (16 at most) divides this.
+        loop_count_ = loop_count_ > 0 ? loop_count_ - 1 : 720720 - 1;
+    }
+    else if(d < -(int32_t)(loop_ticks / 2))
+    {
+        d += (int32_t)loop_ticks;
+        passed_back_ -= passed_back_ > 0;
+        loop_count_++;
+    }
+    clock_ += (uint32_t)d;
+    prev_loop_tick_ = loop_tick;
+    for(int t = 0; t < kTracks; t++)
+    {
+        Track&   tr  = tracks_[t];
+        uint32_t len = TrackTicks(tr, loop_ticks);
+        if(len == 0)
+            continue;
+        const bool plays = !still_ && tr.state == State::Playing;
+        if(started)
+            Chase(tr, tr.prev_pos);
+        if(d == 0)
+            continue;
+        int32_t  prev = tr.prev_pos;
+        uint32_t pos;
+        if(tr.chain_len >= 2)
+        {
+            if((int32_t)(clock_ - tr.step_start) < 0)
+            {
+                if(plays && prev >= 0)
+                    PlayBack(tr, -1, prev);
+                len  = ChainBack(t, len, loop_ticks);
+                prev = (int32_t)len; // from the end of the step before
+            }
+            const uint32_t el = clock_ - tr.step_start;
+            pos               = el < len ? el : len - 1;
+        }
+        else if(len <= loop_ticks)
+            pos = loop_tick % len;
+        else
+            pos = (loop_count_ % (len / loop_ticks)) * loop_ticks + loop_tick;
+        tr.ticks = len;
+        tr.pos   = pos;
+        if(tr.dirty || tr.quant != tr.built_quant || tr.swing != tr.built_swing || len != tr.built_ticks
+           || tr.transpose != tr.built_transpose)
+        {
+            ReleaseAll(tr);
+            Rebuild(t);
+        }
+        if(plays && d < 0 && prev >= 0 && tr.count > 0 && tr.state == State::Playing)
+        {
+            if((int32_t)pos <= prev)
+                PlayBack(tr, (int32_t)pos, prev);
+            else // back past the track's top
+            {
+                PlayBack(tr, -1, prev);
+                PlayBack(tr, (int32_t)pos, (int32_t)len);
+            }
+        }
+        tr.prev_pos = (int32_t)pos;
+    }
+}
+
 void MidiSequencer::Insert(int t, uint32_t tick, uint8_t note, uint8_t velocity)
 {
     InsertEvent(t, Event{tick, note, velocity, tracks_[t].pass, 0});
@@ -820,11 +982,22 @@ void MidiSequencer::Tick(uint32_t loop_tick, uint32_t loop_ticks, bool running,
             }
         was_running_    = false;
         prev_loop_tick_ = loop_tick;
+        was_still_      = false;
+        passed_back_    = 0;
         return;
     }
 
+    if((still_ || back_) && was_running_)
+        return ReelTick(loop_tick, loop_ticks);
+    if(was_still_ && was_running_)
+        for(int t = 0; t < kTracks; t++)
+            Chase(tracks_[t], tracks_[t].prev_pos);
+    was_still_ = false;
+    if(!song_)
+        passed_back_ = 0;
+
     // Loop wraps (for tracks longer than the loop) and backward jumps
-    // (scrubbing): a small step back is a jump, not a wrap.
+    // (a MIDI clock's): a small step back is a jump, not a wrap.
     bool jumped = false, wrapped = false;
     if(!was_running_ && resume_)
         resume_ = false; // a Continue: everything carries on from here
@@ -851,7 +1024,8 @@ void MidiSequencer::Tick(uint32_t loop_tick, uint32_t loop_ticks, bool running,
         if(prev_loop_tick_ - loop_tick > loop_ticks / 2)
         {
             loop_count_++;
-            wrapped = true;
+            wrapped = passed_back_ == 0;
+            passed_back_ -= passed_back_ > 0;
         }
         else
             jumped = true;
@@ -888,6 +1062,7 @@ void MidiSequencer::Tick(uint32_t loop_tick, uint32_t loop_ticks, bool running,
                 tr.chain_pos  = 0;
                 tr.step_start = clock_ - loop_tick;
             }
+            len = ChainBack(t, len, loop_ticks);
             uint32_t el = clock_ - tr.step_start;
             for(int guard = 0; el >= len && guard < 64; guard++)
             {
@@ -916,7 +1091,7 @@ void MidiSequencer::Tick(uint32_t loop_tick, uint32_t loop_ticks, bool running,
         }
         if((len != tr.ticks && tr.prev_pos >= 0) || jumped)
         {
-            // Length changed (Bars/BPM, or the setting) or a scrub: start
+            // Length changed (Bars/BPM, or the setting) or a jump: start
             // fresh from here rather than replaying a stretch. Not a track
             // starting from its top (prev_pos -1: the clock's just started,
             // or it's just loaded) -- that plays from 0, notes there and all.

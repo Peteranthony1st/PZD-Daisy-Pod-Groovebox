@@ -122,6 +122,17 @@ class MidiSequencer
     // The next start carries on from where the clock is (a MIDI Continue)
     // instead of from bar 1: loop count and chains keep their place.
     void RequestResume() { resume_ = true; }
+    // Before each Tick(): the tape reel (see tape_reel.h) has the song
+    // still, or going backwards. Still, the tracks fall silent; backwards,
+    // they play their notes in reverse; and moving off again, the notes
+    // that are down at that place sound. With a song playing, scenes wait
+    // for a loop start that hasn't been passed before.
+    void SetReel(bool still, bool back, bool song)
+    {
+        still_ = still;
+        back_  = back;
+        song_  = song;
+    }
     // B1 hold, as on a layer: Empty/Playing/Paused -> Armed (the caller
     // also asks the tempo clock for its count-in).
     void RequestRecord(int t) { req_record_[t] = true; }
@@ -339,6 +350,10 @@ class MidiSequencer
 
     uint32_t TrackTicks(const Track& tr, uint32_t loop_ticks) const;
     void     PlayRange(Track& tr, int32_t from_excl, int32_t to_incl);
+    void     PlayBack(Track& tr, int32_t from_excl, int32_t to_incl); // the same range in reverse
+    void     Chase(Track& tr, int32_t pos); // the notes down at pos
+    void     ReelTick(uint32_t loop_tick, uint32_t loop_ticks);
+    uint32_t ChainBack(int t, uint32_t len, uint32_t loop_ticks);
     void     ReleaseAll(Track& tr);
     void     Insert(int t, uint32_t tick, uint8_t note, uint8_t velocity);
     void     InsertEvent(int t, const Event& ev);
@@ -395,4 +410,6 @@ class MidiSequencer
     uint32_t loop_count_     = 0; // loop wraps seen, for tracks longer than the loop
     bool     was_running_    = false;
     volatile bool resume_    = false;
+    bool     still_ = false, was_still_ = false, back_ = false, song_ = false;
+    uint32_t passed_back_    = 0; // loop starts gone back over
 };

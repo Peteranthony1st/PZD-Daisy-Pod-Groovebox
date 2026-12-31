@@ -65,7 +65,13 @@ void FormatGranularSize(const GranularEngine* g, char* out, size_t n)
 {
     snprintf(out, n, "%dms", (int)(g->GetSizeMs() + 0.5f));
 }
+// Density: how many grains overlap.
 void FormatGranularDensity(const GranularEngine* g, char* out, size_t n)
+{
+    const int t = (int)(g->GetOverlap() * 10.f + 0.5f);
+    snprintf(out, n, "%d.%d", t / 10, t % 10);
+}
+void FormatGranularRate(const GranularEngine* g, char* out, size_t n)
 {
     float hz = g->GetDensityHz();
     if(hz < 10.f)
@@ -123,8 +129,8 @@ void Ui::Init(daisy::DaisyPod*              pod,
               size_t                        sample_synth_capture_capacity,
               volatile bool*                sample_synth_capturing,
               volatile size_t*              sample_synth_capture_write_pos,
-              float*                        undo_backup_l,
-              float*                        undo_backup_r,
+              int16_t*                      undo_backup_l,
+              int16_t*                      undo_backup_r,
               int*                          undo_owner_layer,
               size_t*                       undo_backup_len)
 {
@@ -375,6 +381,7 @@ void Ui::Update(const UiControlEvents& events)
     DrainMidiCc();
     if(UpdateSaver(ev))
     {
+        UpdateReel(); // a recording can start from the computer
         UpdateLeds();
         return; // asleep or just woken: the controls do nothing, no redraw while off
     }
@@ -383,8 +390,10 @@ void Ui::Update(const UiControlEvents& events)
     // knobs hand HomeSeqTrack() to the sequencer as an index.
     if(screen_ == Screen::SeqTrack && HomeSeqTrack() < 0)
         screen_ = Screen::Home;
+    UpdateDirectRecord();
     HandleButton1(events);
     HandleButton2(events);
+    UpdateReel();
     ApplyKnobs();
 
     // Grains' Rhythm Speed has a "Sync" option that locks to the
@@ -638,13 +647,10 @@ void Ui::HandleEncoder(const UiControlEvents& events)
     int32_t inc = events.encoder_delta;
     if(inc != 0)
     {
-        if(speed_transport_mode_ == SpeedTransportMode::Scrub && screen_ == Screen::Global && global_page_ == GlobalPage::Speed)
+        if(ReelOnPage())
         {
-            ScrubBy(inc);
-        }
-        else if(speed_transport_mode_ == SpeedTransportMode::Freeze && screen_ == Screen::Global && global_page_ == GlobalPage::Speed)
-        {
-            NudgeFreezeBy(inc);
+            if(!ReelBusy())
+                reel_clicks_ = reel_clicks_ + (uint32_t)inc;
         }
         else if(screen_ == Screen::SeqTrack)
         {
@@ -1009,6 +1015,9 @@ void Ui::HandleEncoder(const UiControlEvents& events)
         else if(!encoder_long_fired_ && screen_ == Screen::Global
                 && global_page_ == GlobalPage::Duck)
             screen_ = Screen::Duck; // Global:Duck's entry point
+        else if(!encoder_long_fired_ && screen_ == Screen::Global
+                && global_page_ == GlobalPage::Speed)
+            screen_ = Screen::Speed;
         else if(!encoder_long_fired_ && screen_ == Screen::LiveFx)
             screen_ = Screen::Home; // back to Home's Live FX page
         else if(!encoder_long_fired_ && screen_ == Screen::Global
@@ -1066,7 +1075,8 @@ void Ui::HandleEncoder(const UiControlEvents& events)
                 && (screen_ == Screen::Granular || screen_ == Screen::Dexed
                     || screen_ == Screen::Ensemble || screen_ == Screen::SampleSynth
                     || screen_ == Screen::Mixer || screen_ == Screen::Arp
-                    || screen_ == Screen::Supersaw || screen_ == Screen::Duck))
+                    || screen_ == Screen::Supersaw || screen_ == Screen::Duck
+                    || screen_ == Screen::Speed))
         {
             // Back out to the Global page this screen was entered from --
             // global_page_ is left untouched while inside, so this lands on
@@ -1078,20 +1088,6 @@ void Ui::HandleEncoder(const UiControlEvents& events)
         encoder_long_fired_ = false;
     }
 
-    // Scrub/Freeze are Global:Speed-only, always-transient modes -- clear
-    // them unconditionally the instant we're not there any more (long-press
-    // to Home above is the only current exit path, but this isn't tied to
-    // that one call site specifically so it can't be left silently stuck
-    // on by any future navigation change). Leaving Freeze specifically
-    // must also un-freeze every layer, or playback would stay stuck on
-    // the tiny drone window with no way back in from this screen.
-    if(!(screen_ == Screen::Global && global_page_ == GlobalPage::Speed))
-    {
-        if(speed_transport_mode_ == SpeedTransportMode::Freeze)
-            for(int i = 0; i < num_layers_; i++)
-                layers_[i].SetFreezeActive(false);
-        speed_transport_mode_ = SpeedTransportMode::Normal;
-    }
 }
 
 void Ui::HandleArpVariationButton(Switch& b, bool released, int dir, bool& repeating)
@@ -1172,9 +1168,99 @@ void Ui::HandleButton1(const UiControlEvents& events)
     }
 }
 
+void Ui::FinishGranularCapture()
+{
+    *granular_capturing_    = false;
+    granular_was_capturing_ = false;
+    if(granular_)
+        granular_->SetSource(granular_capture_buf_l_, granular_capture_buf_r_,
+                              *granular_capture_write_pos_);
+    OnNewGranularCapture(*granular_capture_write_pos_);
+    granular_capture_status_[0] = '\0'; // no From-Layer status to show any more
+}
+
+void Ui::FinishSampleSynthCapture()
+{
+    *sample_synth_capturing_    = false;
+    sample_synth_was_capturing_ = false;
+    if(sample_synth_)
+    {
+        ClearSampleSynthSlotsForFreshCapture();
+        sample_synth_->LoadSlot(0, sample_synth_capture_buf_l_, sample_synth_capture_buf_r_,
+                                  (int32_t)*sample_synth_capture_write_pos_,
+                                  /*chromatic=*/true, sample_synth_tune_root_note_, 0, 127, 0.8f);
+    }
+    OnNewSampleSynthCapture(*sample_synth_capture_write_pos_);
+    sample_synth_capture_status_[0] = '\0'; // no From-Layer/Import status to show any more
+}
+
+// Starts the count-in; a press during it calls it off.
+void Ui::PressDirectRecord()
+{
+    direct_counting_ = !direct_counting_;
+    direct_count_ms_ = System::GetNow();
+}
+
+// A Direct Record ends by itself when its buffer is full (the audio side
+// clears the flag), and when its page is left: what was recorded is kept.
+void Ui::UpdateDirectRecord()
+{
+    if(direct_counting_)
+    {
+        const bool gr  = screen_ == Screen::Granular
+                        && granular_param_page_ == GranularParamPage::Capture;
+        const bool smp = screen_ == Screen::SampleSynth
+                         && sample_synth_param_page_ == SampleSynthParamPage::Capture;
+        if(!gr && !smp)
+            direct_counting_ = false; // the page was left
+        else if(System::GetNow() - direct_count_ms_ >= kDirectCountMs)
+        {
+            direct_counting_ = false;
+            (gr ? granular_was_capturing_ : sample_synth_was_capturing_)            = true;
+            *(gr ? granular_capture_write_pos_ : sample_synth_capture_write_pos_) = 0;
+            *(gr ? granular_capturing_ : sample_synth_capturing_)                 = true;
+        }
+    }
+    if(granular_was_capturing_
+       && (!*granular_capturing_ || screen_ != Screen::Granular
+           || granular_param_page_ != GranularParamPage::Capture))
+        FinishGranularCapture();
+    if(sample_synth_was_capturing_
+       && (!*sample_synth_capturing_ || screen_ != Screen::SampleSynth
+           || sample_synth_param_page_ != SampleSynthParamPage::Capture))
+        FinishSampleSynthCapture();
+}
+
+// Something is about to be loaded (from the computer editor: the Pod's own
+// loads are on other pages) where a Direct Record is writing: drop the
+// recording, or it would carry on over the loaded sound.
+void Ui::DropGranularCapture()
+{
+    if(screen_ == Screen::Granular)
+        direct_counting_ = false;
+    if(granular_capturing_)
+        *granular_capturing_ = false;
+    granular_was_capturing_ = false;
+}
+
+void Ui::DropDirectRecord()
+{
+    DropGranularCapture();
+    direct_counting_ = false;
+    if(sample_synth_capturing_)
+        *sample_synth_capturing_ = false;
+    sample_synth_was_capturing_ = false;
+}
+
 void Ui::HandleButton2(const UiControlEvents& events)
 {
     Switch& b = pod_->button2;
+    // Going down, once per press: down until its release is reported, which
+    // comes a few ms after Pressed() has gone false (or not at all, if the
+    // contact only bounced). A tap that came and went while the main loop
+    // was busy shows only as its release, and counts too.
+    const bool b2_press = (b.Pressed() || events.btn2_released) && !btn2_was_down_;
+    btn2_was_down_      = !events.btn2_released && (btn2_was_down_ || b.Pressed());
     // Live FX: B2 is held to play (read in Update()), so its release does
     // nothing here -- nor Home's Bypass on the Live FX page.
     if(screen_ == Screen::LiveFx || (screen_ == Screen::Home && HomeLiveFx()))
@@ -1453,29 +1539,14 @@ void Ui::HandleButton2(const UiControlEvents& events)
         }
         else if(granular_capturing_ && granular_capture_write_pos_)
         {
-            // Direct Record: holding Button2 IS recording (live input
-            // written in from AudioCallback() while *granular_capturing_
-            // is true) -- release stops it, and so does the ISR itself
-            // once the 5s buffer fills while still held (granular_was_
-            // capturing_ catches both: it only clears once *granular_
-            // capturing_ has actually gone false).
-            bool pressed_now = b.Pressed();
-            if(pressed_now && !granular_was_capturing_)
-            {
-                *granular_capture_write_pos_ = 0;
-                *granular_capturing_         = true;
-                granular_was_capturing_      = true;
-            }
-            else if(granular_was_capturing_ && (!pressed_now || !*granular_capturing_))
-            {
-                *granular_capturing_ = false;
-                if(granular_)
-                    granular_->SetSource(granular_capture_buf_l_, granular_capture_buf_r_,
-                                          *granular_capture_write_pos_);
-                OnNewGranularCapture(*granular_capture_write_pos_);
-                granular_capture_status_[0] = '\0'; // no From-Layer status to show any more
-                granular_was_capturing_     = false;
-            }
+            // Direct Record: a press counts 3 2 1 into it, the next one stops
+            // it (live input is written in from AudioCallback() meanwhile).
+            // UpdateDirectRecord() starts it after the count, and ends it
+            // when the buffer is full or the page is left.
+            if(b2_press && granular_was_capturing_)
+                FinishGranularCapture();
+            else if(b2_press)
+                PressDirectRecord();
         }
     }
     else if(screen_ == Screen::Granular && granular_param_page_ == GranularParamPage::Trim)
@@ -1703,7 +1774,7 @@ void Ui::HandleButton2(const UiControlEvents& events)
     {
         // Same 3-way split as GranularParamPage::Capture's own Button2
         // handling -- From Layer/Import are hold-to-confirm-then-fire-
-        // once; Direct Record IS the recording for as long as it's held.
+        // once; Direct Record starts on one press and stops on the next.
         if(sample_synth_capture_source_ >= 0)
         {
             if(b.Pressed() && b.TimeHeldMs() > 800.f && !button2_long_fired_)
@@ -1734,29 +1805,11 @@ void Ui::HandleButton2(const UiControlEvents& events)
         }
         else if(sample_synth_capturing_ && sample_synth_capture_write_pos_)
         {
-            bool pressed_now = b.Pressed();
-            if(pressed_now && !sample_synth_was_capturing_)
-            {
-                *sample_synth_capture_write_pos_ = 0;
-                *sample_synth_capturing_         = true;
-                sample_synth_was_capturing_      = true;
-            }
-            else if(sample_synth_was_capturing_ && (!pressed_now || !*sample_synth_capturing_))
-            {
-                *sample_synth_capturing_ = false;
-                if(sample_synth_)
-                {
-                    ClearSampleSynthSlotsForFreshCapture();
-                    sample_synth_->LoadSlot(0, sample_synth_capture_buf_l_,
-                                              sample_synth_capture_buf_r_,
-                                              (int32_t)*sample_synth_capture_write_pos_,
-                                              /*chromatic=*/true,
-                                              sample_synth_tune_root_note_, 0, 127, 0.8f);
-                }
-                OnNewSampleSynthCapture(*sample_synth_capture_write_pos_);
-                sample_synth_capture_status_[0] = '\0'; // no From-Layer/Import status to show any more
-                sample_synth_was_capturing_      = false;
-            }
+            // As Grains' Direct Record above.
+            if(b2_press && sample_synth_was_capturing_)
+                FinishSampleSynthCapture();
+            else if(b2_press)
+                PressDirectRecord();
         }
     }
     else if(screen_ == Screen::SampleSynth && sample_synth_param_page_ == SampleSynthParamPage::Trim)
@@ -2198,6 +2251,22 @@ void Ui::HandleButton2(const UiControlEvents& events)
             && (supersaw_page_ == SupersawParamPage::Preset
                 || supersaw_page_ == SupersawParamPage::User))
         SupersawHandleButton2(events);
+    else if(ReelOnPage())
+    {
+        // Held winds on, as B1 winds back; a tap resets the speed.
+        if(b.Pressed() && b.TimeHeldMs() > 400.f && !button2_long_fired_)
+        {
+            button2_long_fired_ = true;
+            reel_wind_          = ReelBusy() ? 0 : 1;
+        }
+        if(events.btn2_released)
+        {
+            if(!button2_long_fired_ && events.btn2_held_ms <= 400.f)
+                OnButton2Short();
+            reel_wind_          = 0;
+            button2_long_fired_ = false;
+        }
+    }
     else if(events.btn2_released)
     {
         OnButton2Short();
@@ -2285,25 +2354,6 @@ void Ui::OnButton1Short()
                 delay_sync_ = false; // Time: free ms (B2 = note values)
             else if(global_page_ == GlobalPage::ReverbTone)
                 global_reverb_tone_target_b_ = false; // knobs -> PreDelay/PreFilter
-            else if(global_page_ == GlobalPage::Speed)
-            {
-                // Cycle Normal -> Scrub -> Freeze -> Normal. Leaving
-                // Freeze un-freezes every layer immediately (same
-                // "reset on leaving the mode" rule as the page-leave
-                // auto-reset below).
-                if(speed_transport_mode_ == SpeedTransportMode::Freeze)
-                {
-                    for(int i = 0; i < num_layers_; i++)
-                        layers_[i].SetFreezeActive(false);
-                }
-                int n = (int)SpeedTransportMode::Freeze + 1;
-                speed_transport_mode_ = (SpeedTransportMode)(((int)speed_transport_mode_ + 1) % n);
-                if(speed_transport_mode_ == SpeedTransportMode::Freeze)
-                {
-                    for(int i = 0; i < num_layers_; i++)
-                        layers_[i].SetFreezeActive(true);
-                }
-            }
             else if(global_page_ == GlobalPage::File)
             {
                 if(save_load_mode_ != SaveLoadMode::Idle)
@@ -2437,6 +2487,8 @@ void Ui::OnButton1Short()
             }
             else if(granular_param_page_ == GranularParamPage::Capture)
             {
+                if(granular_was_capturing_ || direct_counting_)
+                    return; // the source stays put while it records
                 // Cycles Direct Record -> Layer 1 -> ... -> Layer
                 // num_layers_ -> Import -> Direct Record. The final
                 // Import(-2) -> Direct(-1) step happens for free on the
@@ -2559,6 +2611,7 @@ void Ui::OnButton1Short()
         case Screen::Supersaw: SupersawButton1(); break;
         case Screen::Duck: duck_.on = !duck_.on; break;
         case Screen::LiveFx: break; // B1 latches (HandleButton1())
+        case Screen::Speed: reel_grabbed_ = !reel_grabbed_ && !ReelBusy(); break;
         case Screen::Ensemble:
             if(ensemble_param_page_ == EnsembleParamPage::Perc && ensemble_)
                 ensemble_->SetPercOn(!ensemble_->GetPercOn());
@@ -2695,6 +2748,8 @@ void Ui::OnButton1Short()
                 sample_synth_mix_target_gain_ = false; // knobs -> Level+Pan
             else if(sample_synth_param_page_ == SampleSynthParamPage::Capture)
             {
+                if(sample_synth_was_capturing_ || direct_counting_)
+                    return; // the source stays put while it records
                 // Same cycle idiom as GranularParamPage::Capture's own
                 // Button1 handling -- Direct Record -> Layer 1 -> ... ->
                 // Layer num_layers_ -> Import -> Direct Record.
@@ -2784,6 +2839,11 @@ void Ui::OnButton1Short()
 
 void Ui::OnButton1Long()
 {
+    if(ReelOnPage())
+    {
+        reel_wind_ = ReelBusy() ? 0 : -1;
+        return;
+    }
     // Long-press is only meaningful on the transport (arm to record /
     // start overdub) and SD MGMT's own hold-to-duplicate -- File/Grains
     // Preset don't use Button1's hold for anything any more (New is
@@ -2812,6 +2872,7 @@ void Ui::OnButton1Long()
 
 void Ui::OnButton1Release()
 {
+    reel_wind_ = 0;
     if(screen_ == Screen::Home && HomeSeqTrack() < 0 && !HomeScenes() && !HomeSong())
         layers_[cursor_layer_].OnRecordButtonReleased();
     else if(screen_ == Screen::Layer && layer_page_ == LayerPage::Status)
@@ -2852,9 +2913,9 @@ void Ui::OnButton2Short()
         delay_sync_ = true; // Time: note values (B1 = free ms)
     else if(screen_ == Screen::Global && global_page_ == GlobalPage::ReverbTone)
         global_reverb_tone_target_b_ = true; // knobs -> DecayDiffusion/Damping
-    else if(screen_ == Screen::Global && global_page_ == GlobalPage::Speed)
+    else if(screen_ == Screen::Speed)
     {
-        SetProjectSpeed01(0.5f); // tap = reset to 1.0x, mirrors Layer:Speed's Button1 tap
+        SetSpeedSemis(0); // tap = back to normal speed
         // Re-arm pickup so the reset actually sticks, same reasoning as
         // Layer:Speed's own reset above.
         k1_pickup_engaged_[(size_t)KnobContext::GlobalSpeed] = false;
@@ -3009,7 +3070,7 @@ Ui::KnobContext Ui::CurrentKnobContext() const
                                ? KnobContext::GlobalReverbToneDecayDamping
                                : KnobContext::GlobalReverbTonePreDelay;
                 case GlobalPage::ReverbDiffusion: return KnobContext::GlobalReverbDiffusion;
-                case GlobalPage::Speed: return KnobContext::GlobalSpeed;
+                case GlobalPage::Speed: return KnobContext::GlobalLooper; // entry point only
                 case GlobalPage::File:
                 case GlobalPage::Snap: return KnobContext::GlobalFile; // list browse, no pickup
                 case GlobalPage::Export: return KnobContext::GlobalExport;
@@ -3096,6 +3157,7 @@ Ui::KnobContext Ui::CurrentKnobContext() const
             }
         case Screen::Supersaw: return SupersawKnobContext();
         case Screen::LiveFx: return KnobContext::LiveFx;
+        case Screen::Speed: return KnobContext::GlobalSpeed;
         case Screen::Duck:
             return duck_page_ == DuckPage::Source  ? KnobContext::DuckSource
                    : duck_page_ == DuckPage::Shape ? KnobContext::DuckShape
@@ -3393,7 +3455,7 @@ void Ui::SyncPickupTargets(KnobContext ctx)
             k2_pickup_raw_[i] = reverb_input_diffusion2_01_;
             break;
         case KnobContext::GlobalSpeed:
-            k1_pickup_raw_[i] = project_speed01_;
+            k1_pickup_raw_[i] = GetProjectSpeed01();
             break;
         case KnobContext::GlobalFile: break; // browses a list directly, no pickup used
         case KnobContext::GlobalExport: break; // both knobs are direct
@@ -3754,7 +3816,10 @@ void Ui::SyncPickupTargets(KnobContext ctx)
                 k2_pickup_raw_[i] = granular_->GetSpray01();
             }
             break;
-        case KnobContext::GranularRhythm: break; // Button1/Button2 only
+        case KnobContext::GranularRhythm:
+            if(granular_)
+                k1_pickup_raw_[i] = granular_->GetRandom01();
+            break;
         case KnobContext::GranularScan:
             if(granular_)
             {
@@ -4043,70 +4108,61 @@ void Ui::SetLooperEnabled(bool on)
 
 void Ui::SetProjectSpeed01(float v)
 {
-    project_speed01_ = Clampf(v, 0.f, 1.f);
-    project_speed_   = SpeedCurve01(project_speed01_);
+    // The knob has to go a little past a zone's edge to leave it: resting on
+    // an edge must not flick the whole song between two pitches.
+    const float x   = Clampf(v, 0.f, 0.9999f) * (float)kSpeedSteps;
+    const float now = (float)(speed_semis_ + kSpeedSemis);
+    if(x < now - 0.15f || x > now + 1.15f)
+        SetSpeedSemis((int)x - kSpeedSemis);
 }
 
-void Ui::ScrubBy(int32_t inc)
+void Ui::SetSpeedSemis(int semis)
 {
-    // ~50ms @48kHz per encoder detent at rest -- tune by feel.
-    constexpr float kScrubSamplesPerClick = 2400.f;
-
-    // Turn-speed acceleration: ticks arriving close together (a fast
-    // spin) scrub much further per click than slow, deliberate ones --
-    // otherwise covering real distance means a lot of turning. 150ms
-    // between ticks or slower stays at the base 1x/~50ms-per-click feel;
-    // under ~19ms between ticks (fast spin) ramps up to the 8x cap
-    // (~400ms per click). Both constants are starting guesses, tune by
-    // feel on real hardware.
-    uint32_t now  = System::GetNow();
-    uint32_t dt   = now - last_scrub_tick_ms_;
-    last_scrub_tick_ms_ = now;
-    float accel = dt > 0 ? Clampf(150.f / (float)dt, 1.f, 8.f) : 8.f;
-
-    float delta = (float)inc * kScrubSamplesPerClick * accel;
-    int   rep   = -1; // lowest-indexed non-empty layer, same one DrawSpeedScreen()
-                       // reads for the playhead -- also used to re-sync
-                       // TempoClock's phase below, since without that the
-                       // metronome/beat indicator/bar-start would just keep
-                       // free-running from wherever they already were,
-                       // completely disconnected from where scrub moved
-                       // the audio to (see TempoClock::SetPhaseToPosition()).
-    for(int i = 0; i < num_layers_; i++)
-    {
-        if(!layers_[i].HasContent())
-            continue;
-        if(rep < 0)
-            rep = i;
-        float len = (float)layers_[i].GetRecordedLength();
-        float pos = layers_[i].GetPlayPosRaw() + delta;
-        while(pos >= len) pos -= len;
-        while(pos < 0.f) pos += len;
-        layers_[i].SetPlayPosRaw(pos);
-        if(i == rep)
-            tempo_->SetPhaseToPosition(pos);
-    }
+    speed_semis_   = semis < -kSpeedSemis ? -kSpeedSemis : (semis > kSpeedSemis ? kSpeedSemis : semis);
+    project_speed_ = speed_semis_ == 0 ? 1.f : powf(2.f, (float)speed_semis_ / 12.f);
 }
 
-void Ui::NudgeFreezeBy(int32_t inc)
+const char* Ui::ReelBusy() const
 {
-    // Same base distance/acceleration feel as ScrubBy() -- shares
-    // last_scrub_tick_ms_ since Scrub and Freeze are mutually exclusive
-    // (only one mode is ever active on Global:Speed at a time).
-    constexpr float kScrubSamplesPerClick = 2400.f;
-
-    uint32_t now  = System::GetNow();
-    uint32_t dt   = now - last_scrub_tick_ms_;
-    last_scrub_tick_ms_ = now;
-    float accel = dt > 0 ? Clampf(150.f / (float)dt, 1.f, 8.f) : 8.f;
-
-    float delta = (float)inc * kScrubSamplesPerClick * accel;
+    if(!looper_enabled_)
+        return "Looper off";
+    bool busy = song_rec_ || seq_print_layer_ >= 0
+                || (live_ && live_->state != LiveExport::kIdle);
     for(int i = 0; i < num_layers_; i++)
     {
-        if(!layers_[i].HasContent())
-            continue;
-        layers_[i].NudgeFreeze(delta);
+        const LayerState s = layers_[i].GetState();
+        busy |= s != LayerState::Empty && s != LayerState::Playing && s != LayerState::Paused;
     }
+    for(int t = 0; seq_ && t < MidiSequencer::kTracks; t++)
+    {
+        const MidiSequencer::State s = seq_->GetState(t);
+        busy |= s == MidiSequencer::State::Recording || s == MidiSequencer::State::Armed;
+    }
+    return busy ? "Recording" : nullptr;
+}
+
+void Ui::UpdateReel()
+{
+    // Leaving the page lets go; so does a recording starting.
+    if(!ReelOnPage() || ReelBusy())
+    {
+        reel_grabbed_ = false;
+        reel_wind_    = 0;
+    }
+    reel_mode_ = reel_wind_ < 0   ? TapeReel::kRewind
+                 : reel_wind_ > 0 ? TapeReel::kForward
+                 : reel_grabbed_  ? TapeReel::kHeld
+                                  : TapeReel::kPlay;
+#ifdef CPU_AUDIT
+    if(reel_test_)
+        reel_mode_ = (uint8_t)reel_test_;
+    static uint32_t scrubbed = 0; // 33 detents a second, a fast turn
+    if(reel_scrub_ && System::GetNow() - scrubbed >= 30)
+    {
+        scrubbed     = System::GetNow();
+        reel_clicks_ = reel_clicks_ + (uint32_t)reel_scrub_;
+    }
+#endif
 }
 
 void Ui::ApplyKnobs()
@@ -4502,11 +4558,6 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                 if(PickUpK2(k2))
                     reverb_input_diffusion2_01_ = Clampf(k2, 0.f, 1.f);
             }
-            else if(global_page_ == GlobalPage::Speed)
-            {
-                if(PickUpK1(k1))
-                    SetProjectSpeed01(k1);
-            }
             else if(global_page_ == GlobalPage::File)
             {
                 if(save_load_mode_ == SaveLoadMode::ChoosingSave)
@@ -4652,7 +4703,10 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
                     if(PickUpK2(k2))
                         granular_->SetSpray01(k2);
                     break;
-                case GranularParamPage::Rhythm: break; // Button1/Button2 only
+                case GranularParamPage::Rhythm: // a pattern's steps stay even
+                    if(granular_->GetRhythmIndex() == 0 && PickUpK1(k1))
+                        granular_->SetRandom01(k1);
+                    break;
                 case GranularParamPage::Scan:
                     if(PickUpK1(k1))
                         granular_->SetScan01(k1);
@@ -5058,6 +5112,31 @@ void Ui::ApplyPageKnobs(float k1, float k2, KnobContext ctx)
 
         case Screen::Supersaw: SupersawApplyKnobs(k1, k2, ci); break;
         case Screen::Duck: DuckApplyKnobs(k1, k2); break;
+        case Screen::Speed:
+        {
+            // Pick-up catches a knob a little early, which in whole
+            // semitones would jump the song back one: a knob on its way
+            // to the setting waits until it's there.
+            const size_t ci   = (size_t)KnobContext::GlobalSpeed;
+            const bool   had  = k1_pickup_engaged_[ci] || ext_knob_ >= 0;
+            const float  at   = GetProjectSpeed01();
+            const bool   side = k1 < at;
+            // On the setting a moment ago: any turn has it, however fast.
+            if(!had && fabsf(k1_prev_ - at) <= 0.5f / (float)kSpeedSteps && MovedK1(k1))
+                k1_pickup_engaged_[ci] = true;
+            if(PickUpK1(k1))
+            {
+                if(!had && fabsf(k1 - at) > 0.5f / (float)kSpeedSteps && side == (k1_prev_ < at)
+                   && fabsf(k1 - at) <= fabsf(k1_prev_ - at))
+                {
+                    k1_pickup_engaged_[ci] = false;
+                    k1_pickup_raw_[ci]     = at;
+                }
+                else
+                    SetProjectSpeed01(k1);
+            }
+            break;
+        }
 
         case Screen::Ensemble:
             if(!ensemble_)
@@ -5790,6 +5869,7 @@ void Ui::Draw()
         case Screen::Ensemble: DrawEnsembleScreen(); break;
         case Screen::Supersaw: DrawSupersawScreen(); break;
         case Screen::LiveFx: DrawLiveFxScreen(); break;
+        case Screen::Speed: DrawSpeedScreen(); break;
         case Screen::Duck:
             if(duck_page_ == DuckPage::Source)
                 DrawDuckSourcePage();
@@ -5840,6 +5920,33 @@ void Ui::WriteUpper(const char* text)
         return;
     }
     disp_->WriteString(buf, Font_6x8, true);
+}
+
+// The count-in to a Direct Record: 3, 2, 1, a second each.
+void Ui::DrawDirectCount()
+{
+    const uint32_t ms = System::GetNow() - direct_count_ms_;
+    const char     n[2] = {ms < 1000 ? '3' : ms < 2000 ? '2' : '1', '\0'};
+    disp_->SetCursor(disp_->Width() / 2 - 5, 23);
+    disp_->WriteString(n, Font_11x18, true);
+}
+
+// A Direct Record under way: the time left, counting down, and how full
+// the buffer is.
+void Ui::DrawDirectRecord(size_t pos, size_t capacity)
+{
+    const size_t left   = pos < capacity ? capacity - pos : 0;
+    const int    tenths = (int)((left * 10 + 47999) / 48000); // up: 0.0 is full
+    char         line[16];
+    TomThumbDrawText(disp_, 0, 22, "Recording", true);
+    snprintf(line, sizeof(line), "%d.%ds left", tenths / 10, tenths % 10);
+    TomThumbDrawText(disp_, disp_->Width() - TomThumbAdvanceWidth(line), 22, line, true);
+
+    const int x1 = disp_->Width() - 1;
+    disp_->DrawRect(0, 28, x1, 36, true, false);
+    const int w = capacity > 0 ? (int)((float)(capacity - left) / (float)capacity * (float)(x1 - 1) + 0.5f) : 0;
+    if(w > 0)
+        disp_->DrawRect(1, 29, w, 35, true, true);
 }
 
 void Ui::DrawControlRow(int         row_y,
@@ -8587,7 +8694,7 @@ void Ui::DrawGlobalScreen()
     }
     if(global_page_ == GlobalPage::Speed)
     {
-        DrawSpeedScreen();
+        DrawSpeedPage();
         return;
     }
     if(global_page_ == GlobalPage::Granular)
@@ -10554,6 +10661,7 @@ void Ui::TriggerLoadSnapshot(int slot)
 {
     static PerformanceStore::SynthSnapshot snap;
     size_t audio_len = 0;
+    DropDirectRecord();
     g_audio_suspended = true; // see LoadGranularUserSlot()
     g_progress_disp   = disp_;
     bool ok = PerformanceStore::LoadSynthSnapshot(slot, &snap, granular_capture_buf_l_,
@@ -11879,23 +11987,40 @@ void Ui::DrawMidiScreen()
                      "Hold=Def");
 }
 
-void Ui::DrawSpeedScreen()
+void Ui::DrawSpeedPage()
 {
+    // The way in to Screen::Speed, laid out like DrawGlobalEntryPage() but
+    // with nothing to switch on: the speed as it's set, and a bigger graphic.
     disp_->SetCursor(0, 0);
     WriteUpper("Global:Speed");
     DrawBeatIndicator(disp_->Width() - 41, 0, 3);
     disp_->DrawLine(0, 9, disp_->Width() - 1, 9, true);
 
+    char      semis[8], times[8];
+    const int x100 = (int)(project_speed_ * 100.f + 0.5f);
+    snprintf(semis, sizeof(semis), speed_semis_ ? "%+dst" : "%dst", speed_semis_);
+    snprintf(times, sizeof(times), "%d.%02dx", x100 / 100, x100 % 100);
+    TomThumbDrawText(disp_, 1, 16, semis, true);
+    TomThumbDrawText(disp_, disp_->Width() - 1 - TomThumbAdvanceWidth(times), 16, times, true);
+    DrawBitmap(disp_, (disp_->Width() - kGlobalIconW) / 2, 11, kGlobalIconW, kSpeedIconH, kGlobalIconSpeed);
+    const char* hint = "PUSH ENC TO OPEN";
+    TomThumbDrawText(disp_, (disp_->Width() - TomThumbAdvanceWidth(hint)) / 2, 44, hint, true);
+
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
+    DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "", "", "", "");
+}
+
+void Ui::DrawSpeedScreen()
+{
+    disp_->SetCursor(0, 0);
+    WriteUpper("Speed");
+    DrawBeatIndicator(disp_->Width() - 41, 0, 3);
+    disp_->DrawLine(0, 9, disp_->Width() - 1, 9, true);
+
     // Composite waveform (max across all 4 layers' own caches, not just
-    // the cursor layer) -- matches vari-speed/scrub's whole premise that
-    // everything on the shared loop moves together, one tape. Playhead
-    // comes from the lowest-indexed non-empty layer's own position --
-    // there's no separate tracked "shared position" (each layer's
-    // play_pos_ is independent state, kept roughly in sync only by
-    // sharing record_len_ and starting at 0), and scrub nudges already
-    // write directly into that same layer's play_pos_ (see ScrubBy()), so
-    // this reflects live scrub movement automatically with no special
-    // casing here.
+    // the cursor layer): one tape, all of it moving together. The playhead
+    // is the lowest-indexed non-empty layer's own position, which the reel
+    // moves like the rest.
     float composite_peaks[LooperLayer::kWaveformCols];
     for(int col = 0; col < LooperLayer::kWaveformCols; col++)
     {
@@ -11919,17 +12044,21 @@ void Ui::DrawSpeedScreen()
     }
     DrawWaveform(composite_peaks, rep >= 0, rep >= 0 ? layers_[rep].GetPlayPos01() : 0.f);
 
-    char speed_val[10];
-    int  speed_x100 = (int)(project_speed_ * 100.f + 0.5f);
-    snprintf(speed_val, sizeof(speed_val), "%d.%02dx", speed_x100 / 100, speed_x100 % 100);
-    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Speed", speed_val, "", "");
-    const char* transport_label = speed_transport_mode_ == SpeedTransportMode::Scrub
-                                       ? "Mode:Scrub"
-                                       : speed_transport_mode_ == SpeedTransportMode::Freeze
-                                             ? "Mode:Freeze"
-                                             : "Mode:Off";
+    // The semitones, and the speed and tempo they make.
+    char speed_val[8], makes[20];
+    snprintf(speed_val, sizeof(speed_val), speed_semis_ ? "%+dst" : "%dst", speed_semis_);
+    const int speed_x100 = (int)(project_speed_ * 100.f + 0.5f);
+    snprintf(makes, sizeof(makes), "%d.%02dx %dBPM", speed_x100 / 100, speed_x100 % 100,
+             tempo_ ? (int)(tempo_->GetBpm() * project_speed_ + 0.5f) : 0);
+    const char* const moving = reel_mode_ == TapeReel::kHeld      ? "Held: turn"
+                               : reel_mode_ == TapeReel::kRewind  ? "<< Rewind"
+                               : reel_mode_ == TapeReel::kForward ? "Forward >>"
+                                                                  : makes;
+    DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "Speed", speed_val, moving, "");
+    const char* const busy = ReelBusy();
     DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
-                     transport_label, "", "", "Reset");
+                   busy ? busy : (reel_grabbed_ ? "Let go" : "Grab"), busy ? "" : "Hold<<", busy ? "" : "Hold>>",
+                   "Reset");
 }
 
 void Ui::DrawGranularScreen()
@@ -11976,10 +12105,10 @@ void Ui::DrawGranularScreen()
             // Live values across the top, each centered on its own label
             // (Tom Thumb, four equal columns), then the waveform with
             // Position's span and every voice's pointer.
-            const char* grain_labels[4] = {"SIZE", "DENSITY", "SPRAY", "SCAN"};
+            const char* grain_labels[4] = {"SIZE", "RATE", "SPRAY", "SCAN"};
             char        grain_values[4][10];
             FormatGranularSize(granular_, grain_values[0], sizeof(grain_values[0]));
-            FormatGranularDensity(granular_, grain_values[1], sizeof(grain_values[1]));
+            FormatGranularRate(granular_, grain_values[1], sizeof(grain_values[1]));
             snprintf(grain_values[2], sizeof(grain_values[2]), "%dms",
                       (int)(granular_->GetSprayMs() + 0.5f));
             FormatGranularScan(granular_, grain_values[3], sizeof(grain_values[3]));
@@ -12040,8 +12169,12 @@ void Ui::DrawGranularScreen()
             snprintf(line1, sizeof(line1), "Rhythm: %s   Speed: %s", granular_->GetRhythmName(),
                       granular_->GetGrainSpeedName());
             TomThumbDrawText(disp_, 0, 17, line1, true); // clear of the title's line
-            // No knobs on this page, so no knob row text.
-            DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
+            char rnd_val[8] = "";
+            if(granular_->GetRhythmIndex() == 0)
+                snprintf(rnd_val, sizeof(rnd_val), "%d%%",
+                          (int)(granular_->GetRandom01() * 100.f + 0.5f));
+            DrawControlRow(kFooterRow1Y, false, kFooterDividerY, rnd_val[0] ? "Random" : "", rnd_val,
+                             "", "");
             DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Rhythm", "", "",
                              "Speed");
             break;
@@ -12220,10 +12353,8 @@ void Ui::DrawGranularScreen()
         {
             // Hold-to-confirm progress bar for the two fire-once gestures
             // (From Layer, Import) -- same pattern as Preset's own
-            // "Hold: Load..." bar. Direct Record is deliberately excluded:
-            // holding Button2 there IS the recording itself (see the
-            // "Recording %" bar further down), not a confirm-then-fire
-            // action.
+            // "Hold: Load..." bar. Not Direct Record: a press starts and
+            // stops that (see DrawDirectRecord()).
             if(pod_->button2.Pressed()
                && (granular_capture_source_ >= 0 || granular_capture_source_ == -2))
             {
@@ -12303,27 +12434,10 @@ void Ui::DrawGranularScreen()
             }
             else if(recording)
             {
-                // Holding Button2 IS the recording -- this bar is both
-                // progress feedback and the "how much of the 5s cap is
-                // left" readout, live-updating from the ISR's own
-                // write_pos as it fills.
-                float frac = granular_capture_capacity_ > 0
-                                 ? (float)*granular_capture_write_pos_
-                                       / (float)granular_capture_capacity_
-                                 : 0.f;
-                char rec_line[20];
-                snprintf(rec_line, sizeof(rec_line), "Recording %d%%",
-                          (int)(frac * 100.f + 0.5f));
-                TomThumbDrawText(disp_, 0, 22, rec_line, true);
-
-                const int kBarX0 = 0, kBarX1 = disp_->Width() - 1, kBarY0 = 28, kBarY1 = 36;
-                disp_->DrawRect(kBarX0, kBarY0, kBarX1, kBarY1, true, false);
-                int fill_w
-                    = (int)(Clampf(frac, 0.f, 1.f) * (float)(kBarX1 - kBarX0 - 1) + 0.5f);
-                if(fill_w > 0)
-                    disp_->DrawRect(kBarX0 + 1, kBarY0 + 1, kBarX0 + fill_w, kBarY1 - 1, true,
-                                      true);
+                DrawDirectRecord(*granular_capture_write_pos_, granular_capture_capacity_);
             }
+            else if(direct_counting_)
+                DrawDirectCount();
             else
             {
                 if(granular_capture_status_[0] != '\0')
@@ -12331,14 +12445,14 @@ void Ui::DrawGranularScreen()
                 DrawGranularWaveformLive();
             }
 
-            const char* hold_label = "Hold=Record";
+            const char* hold_label = recording ? "Stop" : direct_counting_ ? "Cancel" : "Record";
             if(granular_capture_source_ >= 0)
                 hold_label = "Hold=Capture";
             else if(granular_capture_source_ == -2)
                 hold_label = "Hold=Import";
             DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
-            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Cycle Source", "", "",
-                             hold_label);
+            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
+                             recording || direct_counting_ ? "" : "Cycle Source", "", "", hold_label);
             break;
         }
         case GranularParamPage::Trim:
@@ -14069,7 +14183,7 @@ void Ui::DrawSampleSynthScreen()
         {
             // Same shape as GranularParamPage::Capture's own draw block
             // -- hold-to-confirm progress bar for From Layer/Import,
-            // Direct Record's own "Recording %" bar, otherwise the
+            // Direct Record's own countdown and bar, otherwise the
             // source line + whatever's relevant to it.
             if(pod_->button2.Pressed()
                && (sample_synth_capture_source_ >= 0 || sample_synth_capture_source_ == -2))
@@ -14137,23 +14251,10 @@ void Ui::DrawSampleSynthScreen()
             }
             else if(recording)
             {
-                float frac = sample_synth_capture_capacity_ > 0
-                                 ? (float)*sample_synth_capture_write_pos_
-                                       / (float)sample_synth_capture_capacity_
-                                 : 0.f;
-                char rec_line[20];
-                snprintf(rec_line, sizeof(rec_line), "Recording %d%%",
-                          (int)(frac * 100.f + 0.5f));
-                TomThumbDrawText(disp_, 0, 22, rec_line, true);
-
-                const int kBarX0 = 0, kBarX1 = disp_->Width() - 1, kBarY0 = 28, kBarY1 = 36;
-                disp_->DrawRect(kBarX0, kBarY0, kBarX1, kBarY1, true, false);
-                int fill_w
-                    = (int)(Clampf(frac, 0.f, 1.f) * (float)(kBarX1 - kBarX0 - 1) + 0.5f);
-                if(fill_w > 0)
-                    disp_->DrawRect(kBarX0 + 1, kBarY0 + 1, kBarX0 + fill_w, kBarY1 - 1, true,
-                                      true);
+                DrawDirectRecord(*sample_synth_capture_write_pos_, sample_synth_capture_capacity_);
             }
+            else if(direct_counting_)
+                DrawDirectCount();
             else
             {
                 if(sample_synth_capture_status_[0] != '\0')
@@ -14161,14 +14262,14 @@ void Ui::DrawSampleSynthScreen()
                 DrawWaveform(sample_synth_capture_peaks_, false, 0.f);
             }
 
-            const char* hold_label = "Hold=Record";
+            const char* hold_label = recording ? "Stop" : direct_counting_ ? "Cancel" : "Record";
             if(sample_synth_capture_source_ >= 0)
                 hold_label = "Hold=Capture";
             else if(sample_synth_capture_source_ == -2)
                 hold_label = "Hold=Import";
             DrawControlRow(kFooterRow1Y, false, kFooterDividerY, "", "", "", "");
-            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY, "Cycle Source", "", "",
-                             hold_label);
+            DrawControlRow(kFooterRow2Y, true, kFooterInterRowDividerY,
+                             recording || direct_counting_ ? "" : "Cycle Source", "", "", hold_label);
             break;
         }
         case SampleSynthParamPage::Trim:
@@ -15822,6 +15923,7 @@ void Ui::TriggerLoad(int slot)
     // Starts as the current values -- a v16+ file overwrites them, an
     // older one (no delay block) leaves them as they are.
     PerformanceStore::DelayState loaded_delay = GetDelayState();
+    DropDirectRecord();
     // The sequencer starts from empty tracks -- the file's own fill them
     // (a performance saved before the sequencer leaves them empty).
     StopSong();
@@ -15875,11 +15977,10 @@ void Ui::TriggerLoad(int slot)
     // Project vari-speed is a live-performance control, not part of a
     // saved performance (same rule as master volume) -- always back to
     // 1.0x after a Load, same as at boot, regardless of success/failure.
-    project_speed01_      = 0.5f;
-    project_speed_        = 1.f;
-    speed_transport_mode_ = SpeedTransportMode::Normal;
-    for(int i = 0; i < num_layers_; i++)
-        layers_[i].SetFreezeActive(false);
+    SetSpeedSemis(0);
+    reel_grabbed_ = false;
+    reel_wind_    = 0;
+    reel_mode_    = TapeReel::kPlay;
 
     // Live FX: the Performance's effect and settings, Latch always off.
     live_fx_latched_ = false;
@@ -16543,12 +16644,12 @@ void Ui::TriggerGranularCaptureFromLayer()
     size_t       len   = layers_[layer].GetRecordedLength();
     if(len > granular_capture_capacity_)
         len = granular_capture_capacity_;
-    const float* src_l = layers_[layer].GetBufferL();
-    const float* src_r = layers_[layer].GetBufferR();
+    const int16_t* src_l = layers_[layer].GetBufferL();
+    const int16_t* src_r = layers_[layer].GetBufferR();
     for(size_t i = 0; i < len; i++)
     {
-        granular_capture_buf_l_[i] = src_l[i];
-        granular_capture_buf_r_[i] = src_r[i];
+        granular_capture_buf_l_[i] = LooperLayer::FromSample(src_l[i]);
+        granular_capture_buf_r_[i] = LooperLayer::FromSample(src_r[i]);
     }
     granular_->SetSource(granular_capture_buf_l_, granular_capture_buf_r_, len);
     snprintf(granular_capture_status_, sizeof(granular_capture_status_), "Captured L%d",
@@ -16848,12 +16949,12 @@ void Ui::TriggerSampleSynthCaptureFromLayer()
     size_t       len   = layers_[layer].GetRecordedLength();
     if(len > sample_synth_capture_capacity_)
         len = sample_synth_capture_capacity_;
-    const float* src_l = layers_[layer].GetBufferL();
-    const float* src_r = layers_[layer].GetBufferR();
+    const int16_t* src_l = layers_[layer].GetBufferL();
+    const int16_t* src_r = layers_[layer].GetBufferR();
     for(size_t i = 0; i < len; i++)
     {
-        sample_synth_capture_buf_l_[i] = src_l[i];
-        sample_synth_capture_buf_r_[i] = src_r[i];
+        sample_synth_capture_buf_l_[i] = LooperLayer::FromSample(src_l[i]);
+        sample_synth_capture_buf_r_[i] = LooperLayer::FromSample(src_r[i]);
     }
     ClearSampleSynthSlotsForFreshCapture();
     sample_synth_->LoadSlot(0, sample_synth_capture_buf_l_, sample_synth_capture_buf_r_, (int32_t)len,
@@ -17967,7 +18068,9 @@ void Ui::TriggerNewGranularPreset()
     // handling) -- clears the captured audio and resets every param to
     // the engine's own defaults, same fresh-start spirit as Global:File's
     // own TriggerNew().
+    DropGranularCapture();
     granular_->ApplyPreset(GranularEngine::GranularPresetData{});
+    granular_->ResetLevel();
     granular_->SetSource(granular_capture_buf_l_, granular_capture_buf_r_, 0);
     OnNewGranularCapture(0);
     granular_loaded_preset_slot_   = 0;
@@ -17988,6 +18091,7 @@ void Ui::LoadGranularUserSlot(int slot)
     // other load/save here guards against (AUD0:1, FR_DISK_ERR otherwise).
     // Loaded audio lands in the same owned capture buffer Direct Record/
     // From-Layer already use.
+    DropGranularCapture();
     g_audio_suspended = true;
     g_progress_disp   = disp_;
     bool ok = PerformanceStore::LoadGranularPreset(
@@ -18052,6 +18156,7 @@ void Ui::LoadGranularLibrary(const char* folder, const char* name)
         return;
     GranularEngine::GranularPresetData preset;
     size_t audio_len = 0;
+    DropGranularCapture();
     g_audio_suspended = true; // see LoadGranularUserSlot()
     g_progress_disp   = disp_;
     bool ok = PerformanceStore::LoadGranularLibraryPreset(
@@ -18161,6 +18266,11 @@ Ui::EditSnapshot Ui::GranularSnapshot() const
     s.Add(p.rhythm_index);
     s.Add(p.grain_speed);
     s.Add(p.jitter01);
+    s.Add(p.density01);
+    s.Add(p.spray01);
+    s.Add(p.scan_speed01);
+    s.Add(p.scan_mode);
+    s.Add(p.poly);
     s.Add(p.scan_bounce);
     s.Add(p.reverb_send01);
     s.Add(p.output_level01);

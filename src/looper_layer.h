@@ -4,6 +4,7 @@
 #include "gain_ramp.h"
 #include "svf_setup.h"
 #include "daisysp.h"
+#include "tape_reel.h"
 #include "tempo_clock.h"
 
 using namespace daisy;
@@ -70,29 +71,19 @@ enum class LayerState
 constexpr float kFilterMinHz = 20.f;
 constexpr float kFilterMaxHz = 9000.f;
 
-// Dead-zone-centered speed curve (0.3x..2.0x, exactly 1.0x at
-// knob-center) for Ui's project-wide vari-speed knob (Global:Speed).
-// Public for the same reason kFilterMinHz/kFilterMaxHz are.
-inline float SpeedCurve01(float v01)
-{
-    const float center    = 0.5f;
-    const float dead_zone = 0.09f;
-    if(v01 < center - dead_zone)
-    {
-        float tt = v01 / (center - dead_zone);
-        return 0.3f + tt * (1.f - 0.3f);
-    }
-    if(v01 > center + dead_zone)
-    {
-        float tt = (v01 - (center + dead_zone)) / (1.f - (center + dead_zone));
-        return 1.f + tt * (2.f - 1.f);
-    }
-    return 1.f;
-}
-
-
 struct LooperLayer
 {
+    // Loops are kept as 16-bit samples, full scale kSampleFull: overdubs
+    // may go past 1.0, up to the clamp they always had.
+    static constexpr float kSampleFull = 1.5f;
+    static int16_t ToSample(float v)
+    {
+        v = v < -kSampleFull ? -kSampleFull : (v > kSampleFull ? kSampleFull : v);
+        v *= 32767.f / kSampleFull;
+        return (int16_t)(v < 0.f ? v - 0.5f : v + 0.5f);
+    }
+    static float FromSample(int16_t s) { return (float)s * (kSampleFull / 32767.f); }
+
     // --- Setup -----------------------------------------------------
     // Reverb is NOT a per-layer effect
     // (see SetReverbSend01()'s comment) -- there's a single shared
@@ -109,12 +100,12 @@ struct LooperLayer
     // a main-loop-deferred copy actually ran, so the "pre-overdub"
     // snapshot silently included the first several, sometimes many,
     // milliseconds of the new take).
-    void Init(float*           buf_l,
-              float*           buf_r,
+    void Init(int16_t*         buf_l,
+              int16_t*         buf_r,
               size_t           buffer_size,
               float            sample_rate,
-              float*           undo_backup_l,
-              float*           undo_backup_r);
+              int16_t*         undo_backup_l,
+              int16_t*         undo_backup_r);
     void Reset(); // hard reset to Empty, clears controls to defaults
 
     // --- Transport (call from the UI layer on button edges) --------
@@ -193,7 +184,7 @@ struct LooperLayer
     // state, including mid-overdub (the pass hasn't auto-stopped back to
     // Playing yet) -- correct either way, since only the already-
     // overwritten arc is ever touched.
-    void RestoreFromBackup(const float* backup_l, const float* backup_r, size_t len);
+    void RestoreFromBackup(const int16_t* backup_l, const int16_t* backup_r, size_t len);
 
     // --- Continuous controls (0..1 unless noted), set every control
     // tick from whichever knob is currently mapped to them -------------
@@ -275,7 +266,7 @@ struct LooperLayer
     // channel) seen in each of kWaveformCols buckets spanning the
     // recorded length, updated incrementally per-sample during
     // Recording/Overdubbing (see Process()) rather than rescanned from
-    // the buffer on every redraw -- buffers can hold up to ~33s of
+    // the buffer on every redraw -- buffers can hold up to 38.4s of
     // audio, so a full rescan every ~30Hz UI redraw would be wasteful.
     // Left channel only, same convention meter_ already uses.
     static constexpr int kWaveformCols = 63; // 1px bar + 1px gap fits 125 of the display's 126 usable px
@@ -286,32 +277,25 @@ struct LooperLayer
     // fine for this kind of "slow" data.
     float GetPlayPos01() const
     {
-        return record_len_ > 0 ? play_pos_ / (float)record_len_ : 0.f;
+        return record_len_ > 0 ? (float)play_pos_ / (float)record_len_ : 0.f;
     }
 
     // Raw play_pos_ in samples (not normalized). Export-only: lets
     // PerformanceStore::ExportWav() snapshot the real position, force it
     // to 0 (the true loop downbeat) for a clean render, then restore it
     // afterward -- not intended for general use.
-    float GetPlayPosRaw() const { return play_pos_; }
-    void  SetPlayPosRaw(float p) { play_pos_ = p; }
+    double GetPlayPosRaw() const { return play_pos_; }
+    void   SetPlayPosRaw(double p) { play_pos_ = p; }
 
-    // --- Freeze (Global:Speed's own Freeze transport mode) --------------
-    // Holds playback on a small, continuously-looping window around
-    // wherever play_pos_ currently sits, instead of advancing through the
-    // rest of the loop -- a "freeze drone," not silence: the window is
-    // Hann-windowed on each pass (same technique GranularEngine's own
-    // grains use), so it fades to zero at its own loop point instead of
-    // clicking, and genuinely sustains a texture rather than holding one
-    // static (silent) sample. See NudgeFreeze() for moving the frozen
-    // window while active (Global:Speed's own encoder-scrub, repurposed).
-    void SetFreezeActive(bool active);
-    bool IsFreezeActive() const { return freeze_active_; }
-    // Moves the frozen window by delta_samples (wrapped into the loop's
-    // own length, same as ScrubBy()'s own wrap) and restarts its loop
-    // phase fresh, so a fast series of encoder ticks always plays the
-    // window currently under the "playhead," never a stale one.
-    void NudgeFreeze(float delta_samples);
+    // The tape reel (Global:Speed, see tape_reel.h), for every layer: while
+    // on, a block's speed goes evenly from one value to the other, either
+    // way or none, and the sound goes as the tape stops.
+    struct Reel
+    {
+        bool  on = false;
+        float from = 1.f, to = 1.f;
+    };
+    static Reel reel;
 
     // --- Save/load (see performance_store.h) ------------------------
     // Raw buffer access + a way to declare a buffer "recorded" without
@@ -319,10 +303,10 @@ struct LooperLayer
     // loading a saved performance's audio back from the SD card.
     // Non-const because PerformanceStore::Load() reads sample data
     // directly off the SD card into these buffers with f_read(), which
-    // needs a plain float* (no layer-side copy/staging buffer -- the
+    // needs a plain pointer (no layer-side copy/staging buffer -- the
     // loop buffers are already exactly the right size and location).
-    float* GetBufferL() { return buffer_l_; }
-    float* GetBufferR() { return buffer_r_; }
+    int16_t* GetBufferL() { return buffer_l_; }
+    int16_t* GetBufferR() { return buffer_r_; }
     size_t GetBufferSize() const { return buffer_size_; }
     // Sets record_len_ and switches to Playing (or Empty if len==0),
     // for after PerformanceStore::Load() has filled the buffers itself.
@@ -375,11 +359,12 @@ struct LooperLayer
                      daisy::AudioHandle::OutputBuffer delay_send_out, size_t size,
                      const TempoClock::TempoTick* ticks, TempoClock& tempo, float project_speed);
     void ReadLoop(float* l, float* r, size_t n, float speed);
+    void ReadReel(float* l, float* r, size_t n);
     void Render(float* l, float* r, size_t n, const Outputs& to);
     void MeterFall(float seconds);
 
-    float* buffer_l_ = nullptr;
-    float* buffer_r_ = nullptr;
+    int16_t* buffer_l_ = nullptr; // see ToSample()
+    int16_t* buffer_r_ = nullptr;
     size_t buffer_size_ = 0;
     float  sample_rate_ = 48000.f;
 
@@ -400,8 +385,8 @@ struct LooperLayer
     // same, already-hot address into the backup first is one extra
     // read+write on a cache line Process() was touching anyway -- not a
     // separate sweep, so no new cost class is introduced at all.
-    float* undo_backup_l_ = nullptr;
-    float* undo_backup_r_ = nullptr;
+    int16_t* undo_backup_l_ = nullptr;
+    int16_t* undo_backup_r_ = nullptr;
     static volatile bool undo_backup_blocked_;
     volatile uint8_t scene_play_  = 0; // QueueScene(): 0 none, 1 play, 2 pause
     float            scene_vol01_ = 1.f;
@@ -427,17 +412,14 @@ struct LooperLayer
     // already has -- added so overdub no longer needs the button held
     // down for its whole duration, see OnRecordButtonLongPress()'s
     // comment.
-    float  overdub_remaining_ = 0.f;
+    double overdub_remaining_ = 0.0;
     // See ConsumeOverdubSnapshotRequest()'s own doc comment -- set inside
     // Process() (the audio ISR), cleared by whoever consumes it from the
     // main loop.
     volatile bool overdub_snapshot_pending_ = false;
-    float  play_pos_    = 0.f;
-    // See SetFreezeActive()/NudgeFreeze()'s own doc comments.
-    bool   freeze_active_ = false;
-    float  freeze_anchor_ = 0.f; // frozen window's own start, native samples
-    float  freeze_phase_  = 0.f; // 0..1 through the window's own repeating loop
-    static constexpr float kFreezeWindowMs = 60.f;
+    // Double, as the tempo's own phase is: past 2^20 samples a float moves in
+    // eighths, so a speed near 1 would round to 1 and the loop slip off the beat.
+    double play_pos_    = 0.0;
     float  input_gain_  = 1.f; // multiplier applied at record/overdub time
     float  input_gain01_ = 0.f; // raw 0..1 last passed to SetInputGain01(), for save/restore
 
@@ -448,7 +430,7 @@ struct LooperLayer
     // captured, shared by Recording and Overdubbing since they never run
     // simultaneously, used to linearly interpolate whenever project_speed
     // isn't exactly 1.0.
-    float record_write_phase_  = 0.f;
+    double record_write_phase_ = 0.0;
     float prev_input_sample_l_ = 0.f;
     float prev_input_sample_r_ = 0.f;
     float volume_   = 1.f;

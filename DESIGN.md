@@ -2,26 +2,24 @@
 
 ## Credit
 
-This project's original concept is based on
-[kooliha's Ouroboros Loop Station](https://github.com/kooliha/Ouroboros_Loop_Station)
-— a DIY 5-track stereo loop station for the Electrosmith Daisy Seed (the
-name has since diverged, grown well past a pure loop station). This
-firmware follows that project's per-layer loop-buffer struct as a direct
-structural template — the same field set (`buffer_l`/`buffer_r`/
-`record_len`/`write_idx`/`play_pos`/`speed`/`volume`/`pan`) and the same
-linear-interpolated playback loop — but removes its direct hardware
-coupling (this DSP layer takes no `Switch*`/ADC pointers at all) and adds
-everything else from scratch: per-layer filter/effect/reverb,
-tempo-locked count-in, a live waveform display, the whole OLED menu/UI
-layer, and SD card save/load, none of which exist in the original.
+This project grew from
+[kooliha's Ouroboros Loop Station](https://github.com/kooliha/Ouroboros_Loop_Station),
+a DIY 5-track stereo looper for the Electrosmith Daisy Seed. The groovebox
+is now its own design, but the idea of a multi-track looper on the Daisy
+started there, and the audio tracks still carry traces of its layout:
+`LooperLayer` and its file, the names `buffer_l_`/`buffer_r_`/
+`record_len_`/`write_idx_`/`play_pos_`, and playback that blends the two
+samples either side of the play position and wraps at the loop's end.
 
 **Dexed** (see its own section below) is built around **msfa**, Google's
 own real DX7 emulation core, released under the Apache License 2.0 —
-vendored unmodified into `src/msfa/` except two small additive
-introspection helpers. Its 3129 factory presets are real, freely-
-distributed SysEx bank dumps drawn from the broader Dexed/MicroDexed
-open-source ecosystem that msfa's own lineage traces through, not one
-single traceable upstream repo.
+in `src/msfa/`, modified for the Daisy: hot code in fast memory, the
+operator loops using the M7's DSP instructions, multi-operator feedback for
+algorithms 4 and 6, table lookups in place of libm calls, and two
+introspection helpers. Each change is marked by a comment in the source.
+Its 3129 factory presets are real, freely-distributed SysEx bank dumps
+drawn from the broader Dexed/MicroDexed open-source ecosystem that msfa's
+own lineage traces through, not one single traceable upstream repo.
 
 The shared **reverb** bus (`src/dattorro_reverb.h/.cpp`, see *Dattorro
 plate reverb* below) ports Jon Dattorro's 1997 figure-8 plate reverb
@@ -176,7 +174,7 @@ Full control map:
 | Layer: Effect | Effect param A | Effect param B (Drive: output trim, 50% = unchanged -- see *Per-layer signal chain* below) | Cycle effect (Off/Drive/Bitcrush/Chorus/Tremolo/Phaser/AutoWah/Flanger) | — |
 | Layer: LYR-FX | Send (into the shared reverb bus, see below) | — | — | — |
 | Global: Tempo | BPM (50-240) | Bars per loop (1-16, lower-capped at slower BPM — see *Tempo, metronome, and count-in* below) | Toggle metronome | Hold 800ms = save as startup default |
-| Global: Speed | Project vari-speed (0.3x-2x, deadzone-centered on 1.0x, same curve as Layer:Speed) | — | Cycle transport mode: Normal/Scrub/Freeze (see below) | Reset to 1.0x |
+| Speed (click on Global:Speed; encoder scrubs) | Project vari-speed, -12 to +12 semitones (0.5x-2x) | — | Grab the tape reel / let go, hold = rewind (see below) | Reset to 0, hold = fast forward |
 | Global: Filter | Cutoff (master bus) | Resonance | Cycle filter mode | — |
 | Global: Reverb | Size/decay (shared bus, see below) | — | — | — |
 | Global: RevTone | PreDelay (or DecayDiffusion) | PreFilter (or Damping) | Knobs → PreDelay+PreFilter | Knobs → DecayDiffusion+Damping |
@@ -241,10 +239,10 @@ Full control map:
 | Ensemble: MIDI | MIDI channel (Omni, 1-16) | Voices (1-16, default 10) | Cycle mod wheel target (Off/Chorus/Level/Filter) | — |
 | Ensemble: Preset | — | Scroll the factory presets | Back | Load (tap, stays) |
 | Ensemble: User | ChoosingSave: Overwrite/Save New | Scroll New + user saves | Idle: Save; else Back | Load (tap) / hold 800ms = confirm Save |
-| Granular: Grain | Grain Size (1-1000 ms) | Density (0.5-500 Hz, exponential) | — | — |
+| Granular: Grain | Grain Size (1-1000 ms, exponential) | Density (0.1-32 grains overlapping, exponential) | — | — |
 | Granular: Position | Position (every voice's pointer origin, live) | Spray (±0-2000 ms, squared) | — | — |
 | Granular: Scan | Scan (pointer speed −2x..+2x, centre dead zone = Hold) | — | Cycle Scan mode Loop/One shot/Ping pong | Cycle Direction Forward/Reverse/Random |
-| Granular: Rhythm | — | — | Cycle Rhythm pattern | Cycle Speed |
+| Granular: Rhythm | Random (Rhythm Off) | — | Cycle Rhythm pattern | Cycle Speed |
 | Granular: Loop | Loop Start | Loop End | — | — |
 | Granular: Pitch | Pitch (grain pitch, ±24 semitones) | — | Toggle Keymap (keyboard tracking) | Toggle Mono/Poly |
 | Granular: ADSR | Attack (or Sustain) | Decay (or Release) | Knobs → Attack+Decay | Knobs → Sustain+Release |
@@ -252,7 +250,7 @@ Full control map:
 | Granular: Mix | Output level (or Gain, 0 to +12 dB into the limiter) | Pan | Target Level+Pan | Target Gain |
 | Granular: GR-FX | Reverb send (or Delay send) | Shared reverb size (or shared delay time) | Target Reverb | Target Delay |
 | Granular: MIDI | MIDI channel (Omni, 1-16) | — | — | — |
-| Granular: Capture | — (Import mode: browse .wav files) | — | Cycle source: Direct Record → Layer 1..N → Import | Hold = record (Direct) or capture/import (Layer/Import) |
+| Granular: Capture | — (Import mode: browse .wav files) | — | Cycle source: Direct Record → Layer 1..N → Import | Tap = count in and record / stop (Direct), Hold = capture/import (Layer/Import) |
 | Granular: Trim | Trim start | Trim end | Play trimmed section | Hold 800ms = save capture to `GRAINS/CAPTUREDn/` |
 | Granular: Preset | Folders (Starter, Captured n) | Sounds in an open folder | Back | Open / tap loads (stays; live progress bar — audio-inclusive) |
 | Granular: User | ChoosingSave: Overwrite/Save New | Scroll New + user saves | Idle: Save; else Back | Load (tap) / hold 800ms = confirm Save |
@@ -264,7 +262,7 @@ Full control map:
 | SampleSynth: Import | Destination (SMPDR: first Kits/Breaks) | — | Back (SMPDR: to Kits/Breaks) | SMPDR: Open (tap); hold 800ms = Import |
 | SampleSynth: Preset | Types, then folders (SMPVO: Sounds/Captured/Multi; SMPDR: Kits/Breaks) | Items in an open folder | Back | Open / tap loads (stays) |
 | SampleSynth: User | ChoosingSave: Overwrite/Save New | Scroll user saves | Idle: Save; else Back | Load (tap) / hold 800ms = confirm Save |
-| SMPVO: Capture | — | — | Cycle source (Direct/Layer/Import) | Hold = record or capture |
+| SMPVO: Capture | — | — | Cycle source (Direct/Layer/Import) | Tap = count in and record / stop (Direct), Hold = capture or import |
 | SMPVO: Trim | Trim start | Trim end | Play trimmed section | Hold 800ms = save as Sound |
 | SMPVO: Tune | Cap Tune (±24 semitones) | Imp Tune (±24 semitones) | Mono/Poly-Cap | Mono/Poly-Imp |
 | SMPDR: Setup | Tune (±24 semitones, live) | Slices (0-16, pending) | Toggle Mono/Choke (per-kit) | Hold 800ms = apply Slices |
@@ -332,12 +330,12 @@ truth:
   4/4 time is assumed throughout (not configurable — it's one constant in
   `tempo_clock.h` if you ever want to change it).
 - **Bars' own ceiling is dynamic, not a flat 16**: `TempoClock::
-  MaxBarsForBpm(bpm)` = `floor(bpm/12.5)`, clamped to the existing
-  absolute ceiling of 16 — one more bar unlocks every 12.5 BPM, so the
+  MaxBarsForBpm(bpm)` = `floor(bpm/6.25)`, clamped to the existing
+  absolute ceiling of 16 — one more bar unlocks every 6.25 BPM, so the
   knob's own usable range (and the "current/max" shown on Global:Tempo)
   shrinks at slower tempos instead of letting you dial in a BPM/Bars
   combination with no further restriction. This guarantees
-  `Bars * 4 beats * (60/BPM) <= kMaxLoopSeconds` (19.2s) for every
+  `Bars * 4 beats * (60/BPM) <= kMaxLoopSeconds` (38.4s) for every
   reachable combination, which exists for two reasons at once, not just
   one: it bounds the one shared Undo backup buffer's size (see
   *Undo last overdub* below) to something affordable in SDRAM, and it
@@ -347,22 +345,20 @@ truth:
   with no indication anything had gone wrong. The BPM floor itself moved
   40→50 as part of the same change, since 40 BPM could no longer reach
   even 1 bar under the new ceiling without it.
-- **The main per-layer buffers themselves shrank alongside this** (`main.cpp`'s
-  `kBuffSize`, 1,600,000 → 921,600 samples/layer/channel — the exact new
-  19.2s ceiling, not a round number) — the dynamic Bars ceiling above
-  means nothing new can ever be recorded past it, so there was no reason
-  to keep paying SDRAM for the old ~33.3s allocation. Net effect, with
-  the new shared Undo backup (see below) added back in: SDRAM usage
-  84.70% → 63.34%, a net *reduction*. A performance saved before either
-  ceiling existed, whose recorded length lands between the new 19.2s
-  buffer size and the old ~33.3s one, hits the same defensive
-  `len > GetBufferSize()` clamp `Load()` already had for a corrupt/
-  foreign file (`performance_store.cpp`) — it loads and plays, just
-  truncated to the new ceiling instead of its full original length. The
-  shared Undo backup (see below) is sized to this exact same `kBuffSize`,
-  so once a layer has loaded at all (and is therefore already within
-  this ceiling), Undo is never separately unavailable to it on size
-  grounds — there's nothing left for it to not fit.
+- **Loops are 16-bit** (`LooperLayer::ToSample()`/`FromSample()`), so 38.4 s
+  (`kBuffSize`, 1,843,200 samples) takes the memory 19.2 s of floats did.
+  Full scale is 1.5, the clamp recording and overdubs always had, so loud
+  overdubs keep their headroom; a step is 1.5/32767 (about -87 dB). Undo's
+  backup is the same size and format, so any loop fits it; a live export
+  borrows it as two halves of interleaved stereo.
+- **The play position is a double**, as the tempo's phase is. A float moves
+  in eighths of a sample past 2^20, so a speed close to 1 (Global Speed, or
+  the trim that follows a MIDI clock) rounded to something else and the loops
+  slid off the beat: 1.4 s in two minutes at 0.97 on a 19.2 s loop.
+- **Files:** version 18 holds the layers as they are in memory. Versions 11-17
+  hold floats: `ReadLoopFloat()` reads them into the buffer itself and halves
+  them in place (loops up to 33 s, from before there was a ceiling, now load
+  whole). Older firmware refuses a version 18 file.
 - The metronome is a single on/off switch governing both the audible
   click during playback *and* whether arming a recording does a count-in
   first. Metronome off = pressing record starts immediately. Metronome
@@ -376,7 +372,7 @@ truth:
   any BPM. While any pattern holds notes (`Ui::SeqHasNotes()`,
   `TempoClock::SetKeepBars()`) a slower BPM leaves Bars as it is, past
   `MaxBarsForBpm()` if need be: cutting it would shorten every track. Only
-  audio needs the 19.2 s ceiling, so an empty layer (B1 held, or Print)
+  audio needs the 38.4 s ceiling, so an empty layer (B1 held, or Print)
   checks `FitsAudio()` and says how many bars fit instead of arming, and a
   live export checks its own room. With no notes left, Bars comes down to
   what fits. BPM is locked from an empty layer's count-in on.
@@ -386,18 +382,28 @@ truth:
 - Changing BPM only affects *future* recordings once unlocked; it does
   not retroactively time-stretch anything already captured.
 
-## Vari-speed and scrub
+## Vari-speed and the tape reel
 
-Global:Speed's Knob 1 is a project-wide tape-machine-style speed control
-— `SpeedCurve01()` (`looper_layer.h`, shared with `LooperLayer::SetSpeed01()`
-so the two controls feel identical), applied as a second multiplier on
-top of whatever each layer's own Speed already is. This is genuine
-vari-speed (pitch and tempo move together), not time-stretching — the
-project explicitly doesn't attempt pitch-independent tempo change (see
-Known limitations).
+Global:Speed's Knob 1 is a project-wide tape-machine-style speed control,
+in whole semitones from -12 (half speed) to +12 (double): `SetSpeedSemis()`,
+2^(semis/12). Whole semitones keep a fixed-pitch instrument playable against
+the slowed song, and in the song's key back at 0. It is genuine vari-speed
+(pitch and tempo move together), not time-stretching (see Known
+limitations). The knob's 25 zones are equal and a little sticky
+(`SetProjectSpeed01()`), so one resting on an edge never flicks the song
+between two pitches, and pick-up waits until the knob is really on the
+setting.
+
+**The engines** follow through `SetTapeRatio()`, called from
+`AudioCallback()` when the speed changes: every engine's pitch, sounding
+notes included, on top of the pitch wheel. Envelopes, LFOs and effects keep
+their own time. The small trim that follows an external MIDI clock is left
+out of it. An engine recorded into a loop at another speed plays back at its
+normal pitch at 0; a live input comes back shifted, as on tape.
+Host test: `tools/manual/host/tape.cpp`.
 
 **Playback**: `LooperLayer::Process()`'s per-sample position advance
-(`play_pos_ += speed_ * project_speed`) is the only change needed for
+(`play_pos_ += project_speed`) is the only change needed for
 existing content to speed up/slow down correctly.
 
 **Tempo/metronome**: `TempoClock::Process(float speed)` scales its own
@@ -426,68 +432,47 @@ return to 1.0x — the classic tape vari-speed trick — because what got
 captured is honestly in the same coordinate space as everything else, at
 whatever relative pitch you performed it against.
 
-**Scrub/Freeze**: Button 1 on Global:Speed cycles a 3-state
-`Ui::SpeedTransportMode` — Normal → Scrub → Freeze → Normal
-(`speed_transport_mode_`, replacing an earlier plain `scrub_mode_active_`
-bool once Freeze needed a second, mutually-exclusive encoder-repurposing
-mode on the same page). `HandleEncoder()` checks this state *before* its
-normal page-cycling logic, exactly as the original Scrub-only version
-did — while either mode is active, encoder rotation is repurposed
-instead of moving between Global's sub-pages.
+Global:Speed is an entry page (`DrawSpeedPage()`, a record and its arm); a
+click opens `Screen::Speed`, where the encoder is free to turn the tape.
 
-- **Scrub** (unchanged from the original design): rotation calls
-  `Ui::ScrubBy()`, nudging every non-empty layer's `play_pos_` by the
-  same raw-sample amount via `SetPlayPosRaw()` (the same accessor
-  `PerformanceStore::ExportWav()`'s snapshot/restore already proven safe
-  for direct position manipulation), with **turn-speed acceleration**: it
-  tracks the time between consecutive scrub ticks
-  (`daisy::System::GetNow()`) and scales the per-click distance up when
-  ticks arrive close together (a fast spin), from a base ~50ms of audio
-  per click up to an 8x cap (~400ms/click) for fast turns — slow,
-  deliberate turns stay fine-grained. Scrubbing also calls
-  `TempoClock::SetPhaseToPosition()` (using the same lowest-indexed
-  non-empty layer the composite waveform's playhead reads) so the
-  metronome/beat indicator/bar-start jump to match wherever scrub moved
-  the audio, instead of continuing to free-run from wherever they
-  already were — without this, scrubbing back would leave the audio and
-  the metronome permanently out of sync by however far you scrubbed.
-  Normal playback keeps advancing underneath the whole time — Scrub only
-  ever nudges the shared position, it never stops the transport.
+**The tape reel** (`tape_reel.h`): the encoder turns the tape, playing or
+grabbed. Button 1 grabs it and lets it go; held, Button 1 rewinds and
+Button 2 winds forward, at 4x.
 
-- **Freeze**, added after a direct request for "the playhead to just
-  hold still on whatever part of the wave it's on, so I can scrub through
-  it without the looper pushing forward" — genuinely different from
-  Scrub, which nudges position but leaves normal tempo-driven playback
-  running underneath. Freeze actually stops that advance: each
-  `LooperLayer` gets its own `freeze_active_`/`freeze_anchor_`/
-  `freeze_phase_` state (`SetFreezeActive()`/`NudgeFreeze()`), and while
-  active, `Process()`'s audible-playback branch reads a small
-  (`kFreezeWindowMs` = 60ms) window starting at `freeze_anchor_` on a
-  continuous loop instead of advancing through the rest of the buffer.
-  Chosen as a smooth "freeze drone," not a stuttery one-shot retrigger —
-  a genuinely silent hold, or a hard-looped raw sample, were both
-  considered and rejected (silence isn't a "freeze," and a raw loop
-  clicks at the seam); instead each pass through the window is
-  Hann-windowed (0 at phase 0 *and* 1, the exact same click-avoidance
-  principle `GranularEngine`'s own per-grain envelope already uses), so
-  the loop point never clicks and the frozen window genuinely sustains a
-  texture instead of holding one static sample. `play_pos_` is kept
-  synced to the live freeze read position throughout, so un-freezing
-  resumes exactly where the drone left off with no jump. While Freeze is
-  active, encoder rotation calls `Ui::NudgeFreezeBy()` instead of
-  `ScrubBy()` — same per-layer raw-sample nudge and turn-speed
-  acceleration as Scrub, just moving each layer's frozen window instead
-  of its live `play_pos_`, so scrubbing while frozen picks which part of
-  the loop the drone plays from. All 4 layers freeze and un-freeze
-  together (there's no per-layer Freeze toggle) so the whole mix holds
-  on the same instant.
+- `TapeReel` works out a speed each block from two parts added together: a
+  motor, moving evenly to the song's speed, a stop or the winding speed in
+  0.35 s, and a hand, each detent being 75 ms of tape (a turn in 1.8 s, as a
+  record at 33 1/3, is about normal speed) spread by two 70 ms smoothers in
+  a row, so the detents aren't heard but the distance is exact.
+- Turned as it plays, forwards adds to the motor. Backwards takes the tape
+  from it, as a hand on a record does (added, a gentle turn back would only
+  slow the song): the motor stops in 60 ms, and starts again 0.2 s after the
+  last detent. Until then turning forwards is by hand too, for scratching.
+- `ReelSpeed()` (main.cpp) runs only while the reel's in use. The loops
+  (`LooperLayer::ReadReel()`), paused loops and the clock
+  (`TempoClock::Process()`, `StepBack()`) all go the same distance, so
+  nothing needs lining up after. Sound fades out below 0.12x, as tape's
+  does.
+- The engines bend and fade with it (`SetTapeRatio()`, `ReelFade()`), their
+  reverb and delay sends too, whether played by a track or live.
+- MIDI tracks play both ways (`MidiSequencer::SetReel()`, `ReelTick()`).
+  Backwards, a note starts at its note off and ends at its note on
+  (`PlayBack()`), and the position goes back through loops and chain steps.
+  Still, they let go of their notes; moving off again, the notes down at
+  that place sound (`Chase()`). The arps step on with the tape either way.
+- With a song playing, a loop start gone back over isn't counted, and
+  changes no scene, when it comes round again.
+- Back at 1x, `LoopsToWholeSamples()` puts the loops on whole samples for
+  `ReadLoop()`'s straight copy, and moves the clock by the same half sample
+  at most.
+- It can't be used while anything records or prints, or with the Looper off
+  (`Ui::ReelBusy()`); leaving the page, a recording starting or a load lets
+  go.
 
-Both modes auto-clear the instant you leave Global:Speed (including via
-the normal long-press-to-Home) — leaving while Freeze is active also
-un-freezes every layer first — so the encoder can never get stuck
-scrubbing or the transport stuck frozen somewhere it shouldn't.
+Host test: `tools/manual/host/reel.cpp`, which takes `ReelSpeed()` from
+main.cpp as it is.
 
-Global:Speed's display is a composite waveform (per-column max across all
+`Screen::Speed`'s display is a composite waveform (per-column max across all
 4 layers' existing `waveform_peaks_` caches, not just one layer) with a
 single shared playhead — reusing the same drawing routine Layer:Status
 uses for its own single-layer view (`Ui::DrawWaveform()`), just fed a
@@ -537,7 +522,7 @@ Button 2 on Layer:Status** (previously unclaimed — that page's only
 existing Button 2 behavior was an 800ms+ hold for Clear).
 
 **One shared backup, not one per layer**: `main.cpp`'s
-`g_undo_backup_l/r` (sized to `kBuffSize`, the same 921,600-sample/19.2s
+`g_undo_backup_l/r` (sized to `kBuffSize`, the same 1,843,200-sample/38.4s
 ceiling as the main per-layer buffers — see *Tempo, metronome, and
 count-in* above) and a single `g_undo_owner_layer` index (-1 = none) are
 process-wide, shared by every layer, not duplicated per layer — a
@@ -2494,8 +2479,26 @@ freed its grains for polyphony.
   edge, Ping pong reflects and flips the voice's heading. Every note
   starts at offset 0, which is the GR-1's Scan Key Sync. Scan's knob
   is squared either side of a 4% dead zone (1x at about 70%).
-- **Density** replaces Fill + Gap: grains per second per voice,
-  0.5-500 Hz exponential. Overlap gain is 1/(Size x rate), capped at the
+- **Size and Density knobs.** Size is exponential (its middle is 32 ms).
+  Density sets the overlap (`overlap_`, 0.1-32), so it holds as Size
+  turns, as on Clouds; the engine still runs on a rate per voice, clamped
+  to 0.5-500 Hz (so at 1 ms the overlap reaches 0.5). Presets store what
+  they always did, Size linear and the rate exponential (`LoadSize01()`,
+  `LoadDensity01()`), so files work both ways and a loaded sound is
+  untouched until a knob moves.
+- **Random** (`random01_`, in the preset's `jitter01`, unused since v12)
+  varies each wait uniformly by up to ±100%, the mean unchanged. Evenly
+  spaced grains repeat at the rate, which past ~20 Hz is heard as a pitch.
+  A Rhythm's steps stay even. At 0 it draws no random numbers.
+- **Level.** Overlap gain is a full 1/n, right only when the grains add up
+  exactly (Scan at the grains' own speed, no Spray). Measured otherwise,
+  n of them are sqrt(n) as loud as one, so the level fell 3 dB per
+  doubling of Density. `HoldLevel()` makes that up in `grain_volume01_`
+  whenever Size, Density, Spray, Scan, Pitch, Direction or Rhythm changes.
+  Presets store the made-up volume, and a load works the base back from it
+  (`LevelMakeup()`), so saved sounds keep their exact loudness, here and in
+  older firmware.
+- **Density** replaced Fill + Gap. Overlap gain is 1/(Size x rate), capped at the
   pool. Past about 32 overlapping grains each grain is stolen before its
   Hann window peaks, so very long grains at high Density thin out and
   get quieter -- a known, accepted limit (the GR-1 instead stalls when
@@ -2606,7 +2609,7 @@ order (Grain → Position → Scan → ScanRange):
   layer's own fixed anchor; Knob 2 is Grain's own Direction (above).
 - **Scan** (`GranularParamPage::Scan`) — Knob 1 is the sweep's own
   speed/direction, the same dead-zone-centered bidirectional curve as
-  this project's own vari-speed/scrub controls (center = off, above/
+  this project's own vari-speed control (center = off, above/
   below picks which end it heads toward first, speed proportional to
   distance from center); Knob 2 is Scan's own Fill (above). Button 1
   toggles **Bounce vs Wrap** at the range edges
@@ -2768,9 +2771,14 @@ fade independently) rather than an audible instant cut.
 from an original ~5s after a real imported WAV file turned out longer
 than that; anything captured/imported past this length is simply
 truncated, not refused):
-- **Direct Record** — Button 2 held on the Capture page streams live
-  input straight into the buffer for as long as it's held (or until the
-  buffer's fixed capacity is reached).
+- **Direct Record** — a press of Button 2 on the Capture page starts
+  a 3 2 1 count-in (a second each, silent; a press during it calls it off),
+  then streams live input straight into the buffer; the next press stops
+  it, as does a full buffer. The page counts down the time left. Leaving the
+  page stops it too and keeps what was recorded; Button 1 leaves the source
+  alone meanwhile. A load into the same buffer from the computer editor
+  drops the recording (`DropDirectRecord()`), so it can't write over what
+  was loaded. SMPVO's Capture page works the same.
 - **From Layer** — an instant copy of whichever loop layer is currently
   selected as the capture source (independent of Home's own cursor) into
   the same buffer, then points the engine at it via `SetSource()`.
@@ -3655,7 +3663,7 @@ either button.
   loop before the real render so it isn't starting cold. Project
   vari-speed is the one live-performance control treated the *opposite*
   way from master volume: it's deliberately baked into the export as-is
-  (see *Vari-speed and scrub* above) rather than excluded.
+  (see *Vari-speed and the tape reel* above) rather than excluded.
 - **Peak-normalized, not just clamped.** That same throwaway first pass
   doubles as a peak scan (it computes the exact same signal the real pass
   will write, so this is free); the real pass then applies a flat makeup
@@ -6505,7 +6513,7 @@ Once per audio block:
   tempos agree within 0.3% and vari-speed is at 1x: a recorded tempo
   different from the sender's keeps its own time from where Start put
   it. More than a quarter beat out (lost clocks) jumps straight there.
-- A jump moves every layer by the same distance, as a scrub does, and
+- A jump moves every layer by the same distance, and
   the tempo's phase with `SetPhaseToPosition()`.
 
 ### The parser
@@ -6650,7 +6658,7 @@ so the two never drive the USB hardware at once.
   precedes its first beat's notes), only while the Clock is Internal:
   Start plus the first clock when the loop starts running (always from
   bar 1), a clock every 4 sequencer ticks (96 ppq → 24), Stop when it
-  stops. A jump of more than two clocks (a scrub) sends none.
+  stops. A jump of more than two clocks (a load) sends none.
 - **MIDI tracks' notes** (`UsbTrackNote()`), from `SeqNote()` when the
   track's arp is off and `ArpNote()` for a track's arp, so the notes as
   heard, on the engine's channel (Omni → 1). The note-on's channel is

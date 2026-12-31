@@ -69,7 +69,7 @@ class TempoClock
     // length a loop can reach under the new 50-240 BPM floor is what the
     // shared Undo-overdub backup buffer (main.cpp) is sized for, so no
     // combination this allows can ever produce a loop that backup can't
-    // hold. Below ~200 BPM this is the real limit; at/above it the
+    // hold. Below 100 BPM this is the real limit; at/above it the
     // existing absolute ceiling of 16 is already satisfied on its own.
     static int MaxBarsForBpm(float bpm);
     // MIDI tracks hold notes: changing BPM then leaves Bars alone, as notes
@@ -147,13 +147,10 @@ class TempoClock
     // Generalizes ResetPhase() to an arbitrary position within the loop
     // (in native samples -- same coordinate space GetLoopLengthSamples()
     // and every layer's play_pos_/record_len_ already live in), rather
-    // than always position 0. For Ui::ScrubBy(): scrubbing jumps every
-    // layer's play_pos_ directly, and without this the metronome/beat
-    // indicator would just keep free-running from wherever they already
-    // were, completely disconnected from where scrub moved the audio to.
-    // Same "raw counters run one step ahead of what's audible" convention
-    // as ResetPhase() (see its comment) -- clears any in-progress count-in
-    // too, since scrubbing only ever applies to already-playing layers.
+    // than always position 0: for following a MIDI clock that jumps, which
+    // moves the layers with it. Same "raw counters run one step ahead of
+    // what's audible" convention as ResetPhase() (see its comment) --
+    // clears any in-progress count-in too.
     void SetPhaseToPosition(float pos_samples);
 
     // Advances the master clock by one sample and returns what happened.
@@ -165,6 +162,11 @@ class TempoClock
     // instead of the original locked one. No internal clamping -- same
     // trust level LooperLayer::Process() already gives its own speed_.
     TempoTick Process(float speed);
+    // The same one sample backwards (the tape reel, see tape_reel.h), by
+    // that much. True if it passed back over the loop's start.
+    bool StepBack(float speed);
+    // The position by less than a sample, within the beat.
+    void Nudge(double samples);
 
     // Renders the current sample of the metronome/count-in click. Call
     // this once per sample (every sample, not just on ticks -- it needs
@@ -175,7 +177,7 @@ class TempoClock
     static constexpr int   kBeatsPerBar  = 4; // 4/4 time is assumed throughout
     static constexpr int   kCountInBeats = 4; // 1 bar count-in
     // The real ceiling MaxBarsForBpm() enforces -- see its own comment.
-    static constexpr float kMaxLoopSeconds = 19.2f;
+    static constexpr float kMaxLoopSeconds = 38.4f;
 
   private:
     float SamplesPerBeat() const;

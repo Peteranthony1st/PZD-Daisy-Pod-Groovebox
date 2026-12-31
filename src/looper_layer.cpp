@@ -36,12 +36,12 @@ constexpr float kClipHoldSeconds = 0.5f;
 constexpr float kMeterReleaseSeconds = 0.3f;
 } // namespace
 
-void LooperLayer::Init(float*           buf_l,
-                       float*           buf_r,
+void LooperLayer::Init(int16_t*         buf_l,
+                       int16_t*         buf_r,
                        size_t           buffer_size,
                        float            sample_rate,
-                       float*           undo_backup_l,
-                       float*           undo_backup_r)
+                       int16_t*         undo_backup_l,
+                       int16_t*         undo_backup_r)
 {
     buffer_l_    = buf_l;
     buffer_r_    = buf_r;
@@ -195,31 +195,6 @@ void LooperLayer::SetPan01(float v)
     pan_ = Clampf(v, 0.f, 1.f);
 }
 
-void LooperLayer::SetFreezeActive(bool active)
-{
-    freeze_active_ = active;
-    if(active)
-    {
-        // Anchor the frozen window at wherever playback currently sits,
-        // fresh phase so it starts a clean fade-in from silence (see the
-        // Hann envelope in Process()) rather than picking up mid-cycle.
-        freeze_anchor_ = play_pos_;
-        freeze_phase_  = 0.f;
-    }
-}
-
-void LooperLayer::NudgeFreeze(float delta_samples)
-{
-    if(record_len_ == 0)
-        return;
-    freeze_anchor_ += delta_samples;
-    while(freeze_anchor_ >= (float)record_len_)
-        freeze_anchor_ -= (float)record_len_;
-    while(freeze_anchor_ < 0.f)
-        freeze_anchor_ += (float)record_len_;
-    freeze_phase_ = 0.f;
-}
-
 void LooperLayer::SetFilterCutoff01(float v)
 {
     // Log-ish taper so most of the knob's travel sits in the useful
@@ -280,14 +255,14 @@ void LooperLayer::RestoreRecordedLength(size_t len)
             int bucket = (int)(i * (size_t)kWaveformCols / len);
             if(bucket >= kWaveformCols)
                 bucket = kWaveformCols - 1;
-            float a = fabsf(buffer_l_[i]);
+            float a = fabsf(FromSample(buffer_l_[i]));
             if(a > waveform_peaks_[bucket])
                 waveform_peaks_[bucket] = a;
         }
     }
 }
 
-void LooperLayer::RestoreFromBackup(const float* backup_l, const float* backup_r, size_t len)
+void LooperLayer::RestoreFromBackup(const int16_t* backup_l, const int16_t* backup_r, size_t len)
 {
     // Clamp defensively -- the caller (main.cpp) already only takes a
     // snapshot sized to this layer's own GetRecordedLength() at the time,
@@ -307,11 +282,11 @@ void LooperLayer::RestoreFromBackup(const float* backup_l, const float* backup_r
     // Undo (the pass hasn't auto-stopped back to Playing yet) correct
     // for free: it just restores less, exactly as much as has actually
     // been overwritten so far.
-    float touched_f = (float)len - overdub_remaining_;
-    if(touched_f < 0.f)
-        touched_f = 0.f;
-    if(touched_f > (float)len)
-        touched_f = (float)len;
+    double touched_f = (double)len - overdub_remaining_;
+    if(touched_f < 0.0)
+        touched_f = 0.0;
+    if(touched_f > (double)len)
+        touched_f = (double)len;
     size_t touched = (size_t)touched_f;
 
     for(size_t n = 0; n < touched; n++)
@@ -335,7 +310,7 @@ void LooperLayer::RestoreFromBackup(const float* backup_l, const float* backup_r
         int bucket = (int)(i * (size_t)kWaveformCols / len);
         if(bucket >= kWaveformCols)
             bucket = kWaveformCols - 1;
-        float a = fabsf(buffer_l_[i]);
+        float a = fabsf(FromSample(buffer_l_[i]));
         if(a > waveform_peaks_[bucket])
             waveform_peaks_[bucket] = a;
     }
@@ -440,24 +415,44 @@ inline void LooperLayer::MeterFall(float seconds)
         clip_hold_ -= seconds;
 }
 
+// FromSample() for n in a row, four at a time: a conversion takes several
+// cycles to finish, and the next three start while it does.
+inline void ToFloats(const int16_t* __restrict in, float* __restrict out, size_t n)
+{
+    float k = LooperLayer::FromSample(1);
+#ifdef __arm__
+    __asm__("" : "+t"(k)); // stays in its register
+#endif
+    for(; n >= 4; n -= 4, in += 4, out += 4)
+    {
+        const int   a = in[0], b = in[1], c = in[2], d = in[3];
+        const float fa = (float)a, fb = (float)b, fc = (float)c, fd = (float)d;
+        const float ga = fa * k, gb = fb * k, gc = fc * k, gd = fd * k;
+        out[0] = ga;
+        out[1] = gb;
+        out[2] = gc;
+        out[3] = gd;
+    }
+    for(size_t i = 0; i < n; i++)
+        out[i] = (float)in[i] * k;
+}
+
 // The next n samples of the loop as it plays, interpolated at the project's
 // speed, moving play_pos_ on.
 inline void LooperLayer::ReadLoop(float* __restrict l, float* __restrict r, size_t n, float speed)
 {
     const size_t len = record_len_;
-    if(speed == 1.f && play_pos_ == (float)(size_t)play_pos_)
+    if(speed == 1.f && play_pos_ == (double)(size_t)play_pos_)
     {
         // At the speed it was recorded: straight copies, up to the loop point.
         size_t pos = (size_t)play_pos_;
         while(n > 0)
         {
             const size_t left = len - pos, k = n < left ? n : left;
-            const float* bl = buffer_l_ + pos;
-            const float* br = buffer_r_ + pos;
-            for(size_t i = 0; i < k; i++)
-                l[i] = bl[i];
-            for(size_t i = 0; i < k; i++)
-                r[i] = br[i];
+            const int16_t* bl = buffer_l_ + pos;
+            const int16_t* br = buffer_r_ + pos;
+            ToFloats(bl, l, k);
+            ToFloats(br, r, k);
             l += k;
             r += k;
             n -= k;
@@ -465,26 +460,69 @@ inline void LooperLayer::ReadLoop(float* __restrict l, float* __restrict r, size
             if(pos >= len)
                 pos = 0;
         }
-        play_pos_ = (float)pos;
+        play_pos_ = (double)pos;
         return;
     }
-    const float  flen = (float)len;
-    const float* bl   = buffer_l_;
-    const float* br   = buffer_r_;
-    float        pos  = play_pos_;
+    const double   flen = (double)len, step = (double)speed;
+    const int16_t* bl   = buffer_l_;
+    const int16_t* br   = buffer_r_;
+    double         pos  = play_pos_;
     for(size_t i = 0; i < n; i++)
     {
         const size_t a    = (size_t)pos;
         const size_t b    = a + 1 < len ? a + 1 : 0;
-        const float  frac = pos - (float)a;
-        l[i]              = bl[a] * (1.f - frac) + bl[b] * frac;
-        r[i]              = br[a] * (1.f - frac) + br[b] * frac;
-        pos += speed;
+        const float  frac = (float)(pos - (double)a);
+        l[i]              = FromSample(bl[a]) * (1.f - frac) + FromSample(bl[b]) * frac;
+        r[i]              = FromSample(br[a]) * (1.f - frac) + FromSample(br[b]) * frac;
+        pos += step;
         while(pos >= flen)
             pos -= flen;
-        while(pos < 0.f)
+        while(pos < 0.0)
             pos += flen;
     }
+    play_pos_ = pos;
+}
+
+LooperLayer::Reel LooperLayer::reel;
+
+// The same with the reel in hand: the speed moving through the block, either
+// way. Out of ITCM: it's only while the reel is.
+__attribute__((noinline))
+void LooperLayer::ReadReel(float* l, float* r, size_t n)
+{
+    const float from = reel.from, to = reel.to;
+    if(from == 0.f && to == 0.f)
+    {
+        for(size_t i = 0; i < n; i++)
+            l[i] = r[i] = 0.f;
+        return;
+    }
+    const size_t len  = record_len_;
+    const double flen = (double)len, start = play_pos_;
+    double       pos  = start;
+    const float  dv = (to - from) / (float)n, g0 = TapeReel::Loudness(from),
+                dg = (TapeReel::Loudness(to) - g0) / (float)n;
+    for(size_t i = 0; i < n; i++)
+    {
+        const size_t a    = (size_t)pos;
+        const size_t b    = a + 1 < len ? a + 1 : 0;
+        const float  frac = (float)(pos - (double)a), g = g0 + dg * (float)i;
+        l[i] = (FromSample(buffer_l_[a]) * (1.f - frac) + FromSample(buffer_l_[b]) * frac) * g;
+        r[i] = (FromSample(buffer_r_[a]) * (1.f - frac) + FromSample(buffer_r_[b]) * frac) * g;
+        pos += (double)(from + dv * ((float)i + 0.5f));
+        while(pos >= flen)
+            pos -= flen;
+        while(pos < 0.0)
+            pos += flen;
+    }
+    // Exactly as far as the song's position and the paused layers go.
+    pos = start;
+    for(size_t i = 0; i < n; i++)
+        pos += (double)(0.5f * (from + to));
+    while(pos >= flen)
+        pos -= flen;
+    while(pos < 0.0)
+        pos += flen;
     play_pos_ = pos;
 }
 
@@ -548,23 +586,26 @@ void LooperLayer::Process(AudioHandle::InputBuffer  in,
         for(size_t i = 0; i < size; i++)
             scene |= ticks[i].loop_start;
     if(record_len_ > 0 && !scene
-       && ((playing && !freeze_active_) || state_ == LayerState::Paused))
+       && (playing || state_ == LayerState::Paused))
     {
         if(playing)
         {
-            ReadLoop(work_l, work_r, size, project_speed);
+            if(reel.on)
+                ReadReel(work_l, work_r, size);
+            else
+                ReadLoop(work_l, work_r, size, project_speed);
             Render(work_l, work_r, size, to);
             return;
         }
         // Paused keeps its place on the beat grid with the other tracks.
         MeterFall((float)size / sample_rate_);
-        const float flen = (float)record_len_;
+        const double flen = (double)record_len_;
         for(size_t i = 0; i < size; i++)
         {
-            play_pos_ += project_speed;
+            play_pos_ += (double)project_speed;
             while(play_pos_ >= flen)
                 play_pos_ -= flen;
-            while(play_pos_ < 0.f)
+            while(play_pos_ < 0.0)
                 play_pos_ += flen;
         }
     }
@@ -598,7 +639,7 @@ void LooperLayer::ProcessLong(AudioHandle::InputBuffer     in,
 }
 
 // A block a sample at a time: recording, overdubbing, their count-ins,
-// Freeze and a scene change. What's to be heard is gathered in work_l/r and
+// and a scene change. What's to be heard is gathered in work_l/r and
 // goes through Render() in one run (more if it stops and starts). True if
 // any of it was heard.
 __attribute__((noinline))
@@ -642,7 +683,7 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
                 // captured) regardless of project_speed's value, so this
                 // scheme degenerates to the original plain write_idx_++
                 // behavior at project_speed==1.0. See the write loop below.
-                record_write_phase_  = -project_speed;
+                record_write_phase_  = -(double)project_speed;
                 prev_input_sample_l_ = 0.f;
                 prev_input_sample_r_ = 0.f;
             }
@@ -664,7 +705,7 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
                 // -- see target_len_'s own comment) -- auto-stops back to
                 // Playing once this reaches 0, in the overdub-write block
                 // below.
-                overdub_remaining_ = (float)record_len_;
+                overdub_remaining_ = (double)record_len_;
                 // Where this pass starts, in buffer-index space -- see
                 // overdub_start_idx_'s own comment for why Undo needs
                 // this, together with overdub_remaining_, to know exactly
@@ -721,10 +762,11 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
             // Degenerates to the original plain write_idx_++ at
             // project_speed==1.0 (first_idx==last_idx every step, t always
             // 1, one slot per real sample).
-            float old_phase = record_write_phase_;
-            float new_phase = old_phase + project_speed;
-            int   first_idx = (int)floorf(old_phase) + 1;
-            int   last_idx  = (int)floorf(new_phase);
+            // One is added as it starts below 0, so the casts round down.
+            double old_phase = record_write_phase_;
+            double new_phase = old_phase + (double)project_speed;
+            int    first_idx = (int)(old_phase + 2.0) - 1;
+            int    last_idx  = (int)(new_phase + 2.0) - 2;
             if(last_idx >= (int)target_len_)
                 last_idx = (int)target_len_ - 1;
 
@@ -732,11 +774,11 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
             {
                 if(idx < 0)
                     continue; // pre-roll from the -project_speed seed
-                float t = (idx - old_phase) / project_speed; // 0..1 across [prev, this]
+                float t = (float)((double)idx - old_phase) / project_speed; // 0..1 across [prev, this]
                 float l = prev_input_sample_l_ + t * (sample_l - prev_input_sample_l_);
                 float r = prev_input_sample_r_ + t * (sample_r - prev_input_sample_r_);
-                buffer_l_[idx] = l;
-                buffer_r_[idx] = r;
+                buffer_l_[idx] = ToSample(l);
+                buffer_r_[idx] = ToSample(r);
                 if(target_len_ > 0)
                 {
                     int bucket = (int)((size_t)idx * (size_t)kWaveformCols / target_len_);
@@ -774,18 +816,18 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
             // real play_pos_ mutation+wraparound still happens exactly
             // once, unchanged, in the shared advance block below.
             float effective_speed = project_speed;
-            float old_pos = play_pos_;
-            float new_pos = old_pos + effective_speed;
-            int   reclen    = (int)record_len_;
-            int   first_idx = (int)floorf(old_pos) + 1;
-            int   last_idx  = (int)floorf(new_pos);
+            double old_pos = play_pos_;
+            double new_pos = old_pos + (double)effective_speed;
+            int    reclen    = (int)record_len_;
+            int    first_idx = (int)old_pos + 1; // never below 0
+            int    last_idx  = (int)new_pos;
 
             for(int idx = first_idx; idx <= last_idx; idx++)
             {
                 int wrapped = idx % reclen; // a step can span the loop
                                              // boundary at high combined
                                              // speed on a short layer
-                float t = (idx - old_pos) / effective_speed;
+                float t = (float)((double)idx - old_pos) / effective_speed;
                 float add_l = prev_input_sample_l_ + t * (sample_l - prev_input_sample_l_);
                 float add_r = prev_input_sample_r_ + t * (sample_r - prev_input_sample_r_);
 
@@ -801,8 +843,8 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
                     undo_backup_l_[wrapped] = buffer_l_[wrapped];
                     undo_backup_r_[wrapped] = buffer_r_[wrapped];
                 }
-                buffer_l_[wrapped] = Clampf(buffer_l_[wrapped] + add_l, -1.5f, 1.5f);
-                buffer_r_[wrapped] = Clampf(buffer_r_[wrapped] + add_r, -1.5f, 1.5f);
+                buffer_l_[wrapped] = ToSample(FromSample(buffer_l_[wrapped]) + add_l); // clamps
+                buffer_r_[wrapped] = ToSample(FromSample(buffer_r_[wrapped]) + add_r);
 
                 // Waveform cache: same peak-hold simplification as before,
                 // just now potentially touching more than one bucket per
@@ -810,7 +852,7 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
                 int bucket = (int)((size_t)wrapped * (size_t)kWaveformCols / record_len_);
                 if(bucket >= kWaveformCols)
                     bucket = kWaveformCols - 1;
-                float a = fabsf(buffer_l_[wrapped]);
+                float a = fabsf(FromSample(buffer_l_[wrapped]));
                 if(a > waveform_peaks_[bucket])
                     waveform_peaks_[bucket] = a;
             }
@@ -821,8 +863,8 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
             // fixed native-space duration, not tied to the button"
             // shape as Recording's own write_idx_ >= target_len_ check,
             // see overdub_remaining_'s own comment.
-            overdub_remaining_ -= effective_speed;
-            if(overdub_remaining_ <= 0.f)
+            overdub_remaining_ -= (double)effective_speed;
+            if(overdub_remaining_ <= 0.0)
                 state_ = LayerState::Playing;
         }
 
@@ -843,57 +885,13 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
             {
                 float raw_l, raw_r;
 
-                if(freeze_active_)
-                {
-                    // Freeze drone: instead of reading play_pos_ and
-                    // advancing through the rest of the loop, loop a tiny
-                    // window (kFreezeWindowMs) around freeze_anchor_ over
-                    // and over. Hann-windowed per cycle (0 at phase 0 AND
-                    // 1, same click-avoidance principle as GranularEngine's
-                    // own grain envelope, see ReadHann()) so the loop point
-                    // never clicks and it genuinely sustains a texture
-                    // instead of holding one static sample.
-                    float window_len = kFreezeWindowMs * 0.001f * sample_rate_;
-                    if(window_len > (float)record_len_)
-                        window_len = (float)record_len_;
-                    if(window_len < 4.f)
-                        window_len = 4.f;
-
-                    float read_pos = freeze_anchor_ + freeze_phase_ * window_len;
-                    while(read_pos >= (float)record_len_)
-                        read_pos -= (float)record_len_;
-                    while(read_pos < 0.f)
-                        read_pos += (float)record_len_;
-
-                    int   idx0 = (int)read_pos;
-                    int   idx1 = (idx0 + 1) % (int)record_len_;
-                    float frac = read_pos - idx0;
-
-                    float env = 0.5f - 0.5f * cosf(freeze_phase_ * 2.f * kPi);
-
-                    raw_l = (buffer_l_[idx0] * (1.f - frac) + buffer_l_[idx1] * frac) * env;
-                    raw_r = (buffer_r_[idx0] * (1.f - frac) + buffer_r_[idx1] * frac) * env;
-
-                    // Keep play_pos_ synced to the live freeze read
-                    // position so un-freezing resumes exactly where the
-                    // drone left off, no jump.
-                    play_pos_ = read_pos;
-
-                    float speed_now = project_speed;
-                    freeze_phase_ += speed_now / window_len;
-                    while(freeze_phase_ >= 1.f)
-                        freeze_phase_ -= 1.f;
-                    while(freeze_phase_ < 0.f)
-                        freeze_phase_ += 1.f;
-                }
-                else
                 {
                     int   idx0 = (int)play_pos_;
                     int   idx1 = (idx0 + 1) % (int)record_len_;
-                    float frac = play_pos_ - idx0;
+                    float frac = (float)(play_pos_ - (double)idx0);
 
-                    raw_l = buffer_l_[idx0] * (1.f - frac) + buffer_l_[idx1] * frac;
-                    raw_r = buffer_r_[idx0] * (1.f - frac) + buffer_r_[idx1] * frac;
+                    raw_l = FromSample(buffer_l_[idx0]) * (1.f - frac) + FromSample(buffer_l_[idx1]) * frac;
+                    raw_r = FromSample(buffer_r_[idx0]) * (1.f - frac) + FromSample(buffer_r_[idx1]) * frac;
                 }
 
                 if(run_end != i)
@@ -913,19 +911,11 @@ bool LooperLayer::ProcessSteps(AudioHandle::InputBuffer     in,
                     clip_hold_ -= clip_step;
             }
 
-            // While frozen, the audible branch above already advanced
-            // freeze_phase_ and synced play_pos_ to the live freeze read
-            // position -- the normal full-loop advance below is only for
-            // the non-frozen case (including the silent Paused state,
-            // which still needs to stay phase-locked to the beat grid).
-            if(!(audible && freeze_active_))
-            {
-                play_pos_ += project_speed;
-                while(play_pos_ >= (float)record_len_)
-                    play_pos_ -= (float)record_len_;
-                while(play_pos_ < 0.f)
-                    play_pos_ += (float)record_len_;
-            }
+            play_pos_ += (double)project_speed;
+            while(play_pos_ >= (double)record_len_)
+                play_pos_ -= (double)record_len_;
+            while(play_pos_ < 0.0)
+                play_pos_ += (double)record_len_;
         }
     }
     if(run_end > run)

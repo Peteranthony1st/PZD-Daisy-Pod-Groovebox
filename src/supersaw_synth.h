@@ -34,6 +34,9 @@ class SupersawSynth
     void NoteOff(uint8_t note);
     void AllNotesOff();
     void SetPitchBend14bit(uint16_t raw14); // +-2 semitones, as every engine
+    // Global Speed as a tape's: everything's pitch by this ratio (1 =
+    // normal), on top of the wheel. From the audio callback.
+    void SetTapeRatio(float ratio) { tape_semis_ = 12.f * log2f(ratio); }
     void SetModWheel01(float v01);
 
     enum class ModWheelTarget
@@ -421,6 +424,7 @@ class SupersawSynth
     bool      porta_rate_    = false;
 
     float          pitch_bend_ = 0.f; // semitones
+    float          tape_semis_ = 0.f; // SetTapeRatio()'s, in semitones
     ModWheelTarget mod_wheel_target_ = ModWheelTarget::Off;
     float          mod_wheel01_      = 0.f;
 

@@ -398,7 +398,8 @@ void Ms(float ms, char* o, size_t n)
 using G = GranularEngine;
 constexpr Setting kGrains[] = {
     TLEVEL(G, "Grain", "Size", GetSize01, SetSize01, Ms(s->GetSizeMs(), o, n)),
-    TLEVEL(G, "Grain", "Density", GetDensity01, SetDensity01, Hz(s->GetDensityHz(), o, n)),
+    TLEVEL(G, "Grain", "Density", GetDensity01, SetDensity01,
+           snprintf(o, n, "%d.%d", (int)(s->GetOverlap() * 10.f + 0.5f) / 10, (int)(s->GetOverlap() * 10.f + 0.5f) % 10)),
     TLEVEL(G, "Position", "Position", GetPosition01, SetPosition01, Pct(s->GetPosition01(), o, n)),
     TLEVEL(G, "Position", "Spray", GetSpray01, SetSpray01, Ms(s->GetSprayMs(), o, n)),
     // Scan: -2x..+2x, as the page shows it (no float printf).
@@ -417,6 +418,7 @@ constexpr Setting kGrains[] = {
      TSHOW(G, snprintf(o, n, "%s", s->GetRhythmName()))},
     {"Rhythm", "Speed", kChoice, 0, 3, "Slow|Medium|Fast|Sync", 0, TGET(G, (int)s->GetGrainSpeed()),
      TSET(G, for(int k = 0; k < 4 && (int)s->GetGrainSpeed() != (int)v; k++) s->CycleGrainSpeed()), NoText},
+    TLEVEL(G, "Rhythm", "Random", GetRandom01, SetRandom01, Pct(s->GetRandom01(), o, n)),
     TLEVEL(G, "Loop", "Start", GetLoopStart01, SetLoopStart01, Pct(s->GetLoopStart01(), o, n)),
     TLEVEL(G, "Loop", "End", GetLoopEnd01, SetLoopEnd01, Pct(s->GetLoopEnd01(), o, n)),
     {"Pitch", "Pitch", kNumber, -24, 24, "", 0, TGET(G, s->GetGrainTuneSemitones()),
@@ -607,11 +609,8 @@ struct EditorUi
          USET(u->tempo_->SetMetronomeEnabled(v > 0.5f)), NoText},
         {"Tempo", "Clock", kSwitch, 0, 1, "Int|Ext", 0, UGET(u->clock_external_ ? 1 : 0),
          USET(u->SetClockExternal(v > 0.5f)), NoText},
-        {"Tempo", "Speed", kLevel, 0, 0, "", 0, UGET(u->project_speed01_), USET(u->SetProjectSpeed01(v)),
-         USHOW({
-             const int c = (int)(u->project_speed_ * 100.f + 0.5f);
-             snprintf(o, n, "x%d.%02d", c / 100, c % 100);
-         })},
+        {"Tempo", "Speed", kNumber, -Ui::kSpeedSemis, Ui::kSpeedSemis, "", 0, UGET(u->speed_semis_),
+         USET(u->SetSpeedSemis((int)v)), USHOW(snprintf(o, n, u->speed_semis_ ? "%+dst" : "%dst", u->speed_semis_))},
         {"Tempo", "Bypass", kSwitch, 0, 1, "Off|On", 0, UGET(u->bypass_ ? 1 : 0),
          USET(u->bypass_ = v > 0.5f), NoText},
 

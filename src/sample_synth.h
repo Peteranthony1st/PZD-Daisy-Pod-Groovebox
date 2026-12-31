@@ -132,6 +132,13 @@ class SampleSynth
     // since this engine has no filter-cutoff-mod or LFO concept of its
     // own to modulate instead.
     void SetPitchBend14bit(uint16_t raw14); // 0..16383, 8192 = center
+    // Global Speed as a tape's: everything's pitch by this ratio (1 =
+    // normal), on top of the wheel. From the audio callback.
+    void SetTapeRatio(float ratio)
+    {
+        tape_ratio_      = ratio;
+        pitch_bend_rate_ = bend_only_ * tape_ratio_;
+    }
     void SetModWheel01(float v01);
 
     // --- Per-voice ADSR -- one knob set shapes every voice identically,
@@ -381,7 +388,9 @@ class SampleSynth
     bool  mono_choke_        = false; // see SampleSynthPresetData::mono_choke
     bool  chromatic_mono_    = false; // see SetChromaticMono()'s own comment
     float pitch_bend01_      = 0.f; // -1..1, 0 = center
-    float pitch_bend_rate_   = 1.f; // 2^(bend_semitones/12), cached by the setter
+    float bend_only_         = 1.f; // 2^(bend_semitones/12), cached by the setter
+    float tape_ratio_        = 1.f;
+    float pitch_bend_rate_   = 1.f; // the two together
     float mod_wheel01_       = 0.f;
     float vibrato_phase_     = 0.f;
     float current_pitch_mult_ = 1.f; // recomputed once per sample in Process()

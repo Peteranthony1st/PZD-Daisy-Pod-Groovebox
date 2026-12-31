@@ -175,6 +175,9 @@ class DexedSynth
     // incremental-editing scope, not this phase's), so re-deriving a
     // semitone offset here would just be undone downstream.
     void SetPitchBend14bit(uint16_t raw14) { ctrls_.values_[kControllerPitch] = raw14; }
+    // Global Speed as a tape's: everything's pitch by this ratio (1 =
+    // normal), on top of the wheel. From the audio callback.
+    void SetTapeRatio(float ratio) { ctrls_.masterTune = (int32_t)(log2f(ratio) * 16777216.f); }
     // 0..1, same convention as every other engine's own mod-wheel-style
     // input in this project.
     void SetModWheel01(float v01)
